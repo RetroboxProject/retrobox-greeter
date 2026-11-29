@@ -4,7 +4,7 @@
 
 use crate::{
     config::Config,
-    status::{hint_text, Battery, Net, Status},
+    status::{hint_text, locked_text, Battery, Net, Status},
 };
 use fontdue::{Font, FontSettings, Metrics};
 use std::{collections::HashMap, fs};
@@ -26,6 +26,15 @@ const BOLD: &[&str] = &[
 ];
 
 const LOW_BATTERY: [u8; 3] = [0xff, 0x4d, 0x4d];
+
+/// What the screen says besides the clock: the greeter's state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct View<'a> {
+    /// Brought up by a screen lock: a padlock and "Locked" above the clock.
+    pub locked: bool,
+    /// The last attempt to continue failed: shown in red above the hint.
+    pub error: Option<&'a str>,
+}
 
 pub struct Renderer {
     regular: Font,
@@ -56,14 +65,14 @@ impl Renderer {
         Ok(Self { regular, bold, cache: HashMap::new() })
     }
 
-    pub fn render(&mut self, w: u32, h: u32, cfg: &Config, st: &Status, t: f32) -> Pixmap {
+    pub fn render(&mut self, w: u32, h: u32, cfg: &Config, st: &Status, view: View, t: f32) -> Pixmap {
         let mut pix = Pixmap::new(w.max(1), h.max(1)).expect("size");
-        self.render_into(&mut pix, cfg, st, t);
+        self.render_into(&mut pix, cfg, st, view, t);
         pix
     }
 
     /// `t`: seconds, only drives the hint's slow pulse.
-    pub fn render_into(&mut self, pix: &mut Pixmap, cfg: &Config, st: &Status, t: f32) {
+    pub fn render_into(&mut self, pix: &mut Pixmap, cfg: &Config, st: &Status, view: View, t: f32) {
         let (w, h) = (pix.width() as f32, pix.height() as f32);
         let s = h / 720.0;
         let (fg, accent, bg) = (cfg.foreground, cfg.accent, cfg.background);
@@ -78,6 +87,11 @@ impl Renderer {
             let px = 34.0 * s;
             let dw = self.measure(&st.date, px, false);
             self.text(pix, &st.date, px, false, (w - dw) / 2.0, clock_base + 64.0 * s, fg, 0.72);
+        }
+
+        if view.locked {
+            let lang = cfg.language();
+            self.locked_label(pix, locked_text(&lang), (w / 2.0, clock_base - 160.0 * s), s, cfg);
         }
 
         // Status line, top right, drawn right to left.
@@ -114,6 +128,45 @@ impl Renderer {
         let aw = self.measure("A", apx, true);
         self.text(pix, "A", apx, true, bcx - aw / 2.0, bcy + 0.36 * apx, accent, alpha);
         self.text(pix, hint, px, false, x0 + 2.0 * r + gap, base, fg, alpha);
+
+        // What went wrong, above the hint; shrunk rather than cut if it is long.
+        if let Some(msg) = view.error.filter(|m| !m.is_empty()) {
+            let mut px = 28.0 * s;
+            let mut mw = self.measure(msg, px, false);
+            let max = w * 0.92;
+            if mw > max {
+                px *= max / mw;
+                mw = self.measure(msg, px, false);
+            }
+            self.text(pix, msg, px, false, (w - mw) / 2.0, base - 86.0 * s, LOW_BATTERY, 1.0);
+        }
+    }
+
+    /// A small padlock and `text`, centred on `centre.0`, text baseline at `centre.1`.
+    fn locked_label(&mut self, pix: &mut Pixmap, text: &str, centre: (f32, f32), s: f32, cfg: &Config) {
+        let (fg, accent) = (cfg.foreground, cfg.accent);
+        let px = 30.0 * s;
+        let tw = self.measure(text, px, false);
+        let (iw, gap) = (22.0 * s, 14.0 * s);
+        let x0 = centre.0 - (iw + gap + tw) / 2.0;
+        let base = centre.1;
+        // Body, then the shackle on top of it.
+        let (bh, sh) = (17.0 * s, 11.0 * s);
+        let by = base - bh;
+        if let Some(p) = rrect(x0, by, iw, bh, 3.5 * s) {
+            pix.fill_path(&p, &paint(accent, 0.95), FillRule::Winding, Transform::identity(), None);
+        }
+        let mut pb = PathBuilder::new();
+        let (l, r) = (x0 + 4.5 * s, x0 + iw - 4.5 * s);
+        pb.move_to(l, by + 1.0 * s);
+        pb.line_to(l, by - sh * 0.45);
+        pb.cubic_to(l, by - sh * 1.55, r, by - sh * 1.55, r, by - sh * 0.45);
+        pb.line_to(r, by + 1.0 * s);
+        if let Some(p) = pb.finish() {
+            let stroke = Stroke { width: 2.6 * s, ..Stroke::default() };
+            pix.stroke_path(&p, &paint(accent, 0.95), &stroke, Transform::identity(), None);
+        }
+        self.text(pix, text, px, false, x0 + iw + gap, base, fg, 0.85);
     }
 
     /// Returns the icon's left edge.

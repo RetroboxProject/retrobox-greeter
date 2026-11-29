@@ -16,14 +16,15 @@ daemon, not yet against a real LightDM.
 ## Trying it (no LightDM, no Switch needed)
 
 ```
-cargo run -- --png /tmp/greeter.png --preview     # one frame, fixed battery and Wi-Fi icons
-cargo run -- --demo                               # a window; Enter/Space = A, Esc = quit
-cargo run -- --demo --fullscreen                  # override-redirect over the whole screen (what the greeter does)
-cargo run -- --demo --size 1280x720 --config data/greeter.ini
+cargo run -p retrobox-greeter -- --png /tmp/greeter.png --preview     # one frame, fixed battery and Wi-Fi icons
+cargo run -p retrobox-greeter -- --png /tmp/l.png --preview --locked --error "Session not found"   # the lock screen, with an error
+cargo run -p retrobox-greeter -- --demo                               # a window; Enter/Space = A, Esc = quit
+cargo run -p retrobox-greeter -- --demo --fullscreen                  # override-redirect over the whole screen (what the greeter does)
+cargo run -p retrobox-greeter -- --demo --size 1280x720 --config data/greeter.ini
 ```
 
 Under Wayland (labwc) `--demo` runs through XWayland. For `--fullscreen`, use Xephyr so it
-covers only the nested server: `Xephyr :2 -screen 1280x720 & DISPLAY=:2 cargo run -- --demo --fullscreen`.
+covers only the nested server: `Xephyr :2 -screen 1280x720 & DISPLAY=:2 cargo run -p retrobox-greeter -- --demo --fullscreen`.
 
 Gamepad: A is the east button (`BTN_EAST`, Nintendo layout) and Start always confirms; `swap_ab = yes`
 in `greeter.ini` uses the south button instead. The greeter reads `/dev/input/event*` itself, so the

@@ -18,8 +18,6 @@ use std::{
 const API_VERSION: u32 = 1;
 /// The daemon never sends anything near this; it only guards against a corrupt length.
 const MAX_PAYLOAD: u32 = 64 * 1024;
-/// Sequence number of our one authentication; the daemon echoes it back.
-const SEQ: u32 = 1;
 
 // Greeter -> daemon.
 const CONNECT: u32 = 0;
@@ -68,6 +66,58 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// The greeter can stay up and let the user try again (wrong session, PAM said no).
+    /// Anything else means the daemon is gone or confused, and the greeter should exit.
+    pub fn is_recoverable(&self) -> bool {
+        matches!(self, Error::NeedsPassword | Error::Denied(_) | Error::SessionFailed)
+    }
+
+    /// A short line for the screen, in `lang` (`es` or English).
+    /// `session` is what was asked for; `session_found` says whether its `.desktop` file exists.
+    pub fn on_screen(&self, lang: &str, session: &str, session_found: bool) -> String {
+        let es = lang == "es";
+        match self {
+            Error::SessionFailed if !session.is_empty() && !session_found => {
+                if es {
+                    format!("No existe la sesión «{session}». Pulsa A para reintentar")
+                } else {
+                    format!("Session \"{session}\" not found. Press A to retry")
+                }
+            }
+            Error::SessionFailed if !session.is_empty() => {
+                if es {
+                    format!("No se pudo iniciar la sesión «{session}». Pulsa A para reintentar")
+                } else {
+                    format!("Could not start session \"{session}\". Press A to retry")
+                }
+            }
+            Error::SessionFailed => {
+                if es { "No se pudo iniciar la sesión. Pulsa A para reintentar".into() }
+                else { "Could not start the session. Press A to retry".into() }
+            }
+            Error::NeedsPassword => {
+                if es { "PAM pide contraseña: falta pam-service=retrobox-greeter".into() }
+                else { "PAM asks for a password: pam-service=retrobox-greeter is missing".into() }
+            }
+            Error::Denied(_) => {
+                if es { "No se pudo entrar con esta cuenta. Pulsa A para reintentar".into() }
+                else { "This account could not be logged in. Press A to retry".into() }
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
+/// Whether LightDM would find `name` among its sessions (`xsessions` / `wayland-sessions`).
+pub fn session_exists(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && ["/usr/share/xsessions", "/usr/share/wayland-sessions"]
+            .iter()
+            .any(|d| std::path::Path::new(d).join(format!("{name}.desktop")).exists())
+}
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
@@ -141,6 +191,9 @@ pub struct Daemon<R, W> {
     tx: W,
     /// `autologin-user`, `select-user`, `default-session`, ... as sent by the daemon.
     pub hints: HashMap<String, String>,
+    /// Sequence number of the last authentication; the daemon echoes it back, and a stale
+    /// answer from an earlier attempt must not be mistaken for the current one.
+    seq: u32,
 }
 
 /// `None` when not started by LightDM (no fds in the environment).
@@ -160,14 +213,14 @@ pub fn from_env() -> Option<Result<Daemon<File, File>, Error>> {
         let (to, from) = (fd(to_server, "LIGHTDM_TO_SERVER_FD")?, fd(from_server, "LIGHTDM_FROM_SERVER_FD")?);
         // SAFETY: the daemon opened these two fds for us and nothing else in the process uses them.
         let (tx, rx) = unsafe { (File::from_raw_fd(to), File::from_raw_fd(from)) };
-        Ok(Daemon { rx, tx, hints: HashMap::new() })
+        Ok(Daemon { rx, tx, hints: HashMap::new(), seq: 0 })
     })())
 }
 
 impl<R: Read, W: Write> Daemon<R, W> {
     #[cfg(test)]
     pub fn new(rx: R, tx: W) -> Self {
-        Self { rx, tx, hints: HashMap::new() }
+        Self { rx, tx, hints: HashMap::new(), seq: 0 }
     }
 
     fn read_msg(&mut self) -> Result<(u32, Vec<u8>), Error> {
@@ -216,15 +269,21 @@ impl<R: Read, W: Write> Daemon<R, W> {
     }
 
     /// Authenticates `user` (no prompt expected) and asks for `session` (empty = the default one).
-    /// On success the daemon starts the session and stops this process, so this may not return.
+    /// On success the daemon starts the session (or, on a lock screen, goes back to the one that
+    /// is already open) and stops this process, so this may not return.
+    ///
+    /// After an error that `is_recoverable` it can simply be called again: the daemon drops the
+    /// previous authentication when a new one starts.
     pub fn login(&mut self, user: &str, session: &str) -> Result<(), Error> {
-        Msg::new(AUTHENTICATE).int(SEQ).str(user).send(&mut self.tx)?;
+        self.seq += 1;
+        let seq = self.seq;
+        Msg::new(AUTHENTICATE).int(seq).str(user).send(&mut self.tx)?;
         loop {
             let (id, p) = self.read_msg()?;
             let mut c = Cursor::new(&p);
             match id {
                 PROMPT_AUTHENTICATION => {
-                    if c.int()? != SEQ {
+                    if c.int()? != seq {
                         continue;
                     }
                     let _user = c.string()?;
@@ -246,7 +305,7 @@ impl<R: Read, W: Write> Daemon<R, W> {
                     Msg::new(CONTINUE_AUTHENTICATION).int(0).send(&mut self.tx)?;
                 }
                 END_AUTHENTICATION => {
-                    if c.int()? != SEQ {
+                    if c.int()? != seq {
                         continue;
                     }
                     let _user = c.string()?;
@@ -435,6 +494,47 @@ mod tests {
         });
         assert!(matches!(d.login("pi", ""), Err(Error::SessionFailed)));
         t.join().unwrap();
+    }
+
+    #[test]
+    fn can_try_again_after_the_session_failed() {
+        let (mut d, mut srv) = pair();
+        let t = thread::spawn(move || {
+            // First try: authenticated, but the session does not exist.
+            expect(&mut srv, &frame(1, &[be(1), s("pi")]));
+            srv.write_all(&frame(2, &[be(1), s("pi"), be(0)])).unwrap();
+            expect(&mut srv, &frame(4, &[s("nope")]));
+            srv.write_all(&frame(3, &[be(1)])).unwrap();
+            // Second try: a new sequence number, and a late answer to the first one is ignored.
+            expect(&mut srv, &frame(1, &[be(2), s("pi")]));
+            srv.write_all(&frame(2, &[be(1), s("pi"), be(7)])).unwrap();
+            srv.write_all(&frame(2, &[be(2), s("pi"), be(0)])).unwrap();
+            expect(&mut srv, &frame(4, &[s("retrobox-openbox")]));
+            srv.write_all(&frame(3, &[be(0)])).unwrap();
+        });
+        let e = d.login("pi", "nope").unwrap_err();
+        assert!(matches!(e, Error::SessionFailed) && e.is_recoverable());
+        d.login("pi", "retrobox-openbox").unwrap();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_dead_daemon_is_fatal() {
+        assert!(Error::SessionFailed.is_recoverable());
+        assert!(Error::NeedsPassword.is_recoverable());
+        assert!(Error::Denied(7).is_recoverable());
+        assert!(!Error::Closed.is_recoverable());
+        assert!(!Error::Protocol("x".into()).is_recoverable());
+    }
+
+    #[test]
+    fn on_screen_messages_name_the_session() {
+        let missing = Error::SessionFailed.on_screen("es", "retrobox-openbox", false);
+        assert!(missing.contains("retrobox-openbox") && missing.contains("No existe"));
+        let broken = Error::SessionFailed.on_screen("en", "retrobox-openbox", true);
+        assert!(broken.contains("Could not start") && broken.contains("retrobox-openbox"));
+        assert!(!session_exists(""));
+        assert!(!session_exists("../x"));
     }
 
     #[test]

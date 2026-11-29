@@ -7,5 +7,5 @@ pub mod render;
 pub mod status;
 
 pub use config::Config;
-pub use render::Renderer;
+pub use render::{Renderer, View};
 pub use status::{Battery, Net, Status};

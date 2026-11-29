@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/greeter-ui", "crates/retrobox-greeter"]
+members = ["crates/greeter-ui", "crates/retrobox-greeter", "crates/retrobox-lock"]
 
 [workspace.package]
 version = "0.1.0"

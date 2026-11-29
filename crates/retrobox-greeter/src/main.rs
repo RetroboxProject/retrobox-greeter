@@ -8,22 +8,27 @@ mod input;
 mod lightdm;
 mod x11;
 
-use greeter_ui::{Battery, Config, Net, Renderer, Status};
+use greeter_ui::{Battery, Config, Net, Renderer, Status, View};
+use x11::{Confirm, Opts};
 use std::{fs, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "usage: retrobox-greeter (--demo [--fullscreen] | --png FILE [--preview]) [--size WxH] [--config FILE]";
+const USAGE: &str = "usage: retrobox-greeter (--demo [--fullscreen] | --png FILE [--preview]) [--locked] [--error TEXT] [--size WxH] [--config FILE]";
 
 struct Args {
     png: Option<PathBuf>,
     demo: bool,
     fullscreen: bool,
     preview: bool,
+    /// Draw the lock-screen variant (LightDM says so itself with its `lock-screen` hint).
+    locked: bool,
+    /// Show this error line, to see how it looks.
+    error: Option<String>,
     size: (u32, u32),
     config: Option<PathBuf>,
 }
 
 fn parse(under_lightdm: bool) -> Result<Args, String> {
-    let mut a = Args { png: None, demo: false, fullscreen: false, preview: false, size: (1280, 720), config: None };
+    let mut a = Args { png: None, demo: false, fullscreen: false, preview: false, locked: false, error: None, size: (1280, 720), config: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -31,6 +36,8 @@ fn parse(under_lightdm: bool) -> Result<Args, String> {
             "--demo" => a.demo = true,
             "--fullscreen" => a.fullscreen = true,
             "--preview" => a.preview = true,
+            "--locked" => a.locked = true,
+            "--error" => a.error = Some(it.next().ok_or("--error needs a text")?),
             "--config" => a.config = Some(it.next().ok_or("--config needs a file")?.into()),
             "--size" => {
                 let v = it.next().ok_or("--size needs WxH")?;
@@ -78,7 +85,8 @@ fn main() -> ExitCode {
             st.battery = Some(Battery { percent: 87, charging: false });
             st.net = Net::Wifi;
         }
-        let pix = renderer.render(args.size.0, args.size.1, &cfg, &st, 0.6);
+        let view = View { locked: args.locked, error: args.error.as_deref() };
+        let pix = renderer.render(args.size.0, args.size.1, &cfg, &st, view, 0.6);
         if let Err(e) = pix.save_png(path) {
             eprintln!("retrobox-greeter: {}: {e}", path.display());
             return ExitCode::from(1);
@@ -98,28 +106,41 @@ fn main() -> ExitCode {
         },
     };
 
-    match x11::run(&cfg, &mut renderer, args.size, args.fullscreen || daemon.is_some()) {
-        Ok(true) => match daemon.as_mut() {
-            None => {
-                println!("unlock");
-                ExitCode::SUCCESS
+    let lang = cfg.language();
+    let locked = args.locked || daemon.as_ref().is_some_and(|d| d.hints.get("lock-screen").is_some_and(|v| v == "true"));
+    let opts = Opts {
+        fullscreen: args.fullscreen || daemon.is_some(),
+        closable: daemon.is_none(),
+        locked,
+        error: args.error.clone(),
+    };
+
+    // A / Start / Enter. Under LightDM a failure keeps the greeter on screen with a message
+    // instead of exiting: an exiting greeter leaves the daemon restarting it or giving up.
+    let mut on_confirm = || -> Confirm {
+        let Some(d) = daemon.as_mut() else {
+            println!("unlock");
+            return Confirm::Done;
+        };
+        let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
+        let Some(user) = lightdm::pick_user(&cfg.user, &d.hints, &passwd) else {
+            let msg = if lang == "es" { "No hay cuenta: pon `user =` en greeter.ini" } else { "No account to log in: set `user =` in greeter.ini" };
+            eprintln!("retrobox-greeter: no user to log in: set `user =` in greeter.ini");
+            return Confirm::Retry(msg.into());
+        };
+        eprintln!("lightdm: {} {user}", if locked { "unlocking" } else { "logging in" });
+        match d.login(&user, &cfg.session) {
+            Ok(()) => Confirm::Done,
+            Err(e) if e.is_recoverable() => {
+                eprintln!("retrobox-greeter: lightdm: {e}");
+                Confirm::Retry(e.on_screen(&lang, &cfg.session, lightdm::session_exists(&cfg.session)))
             }
-            Some(d) => {
-                let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
-                let Some(user) = lightdm::pick_user(&cfg.user, &d.hints, &passwd) else {
-                    eprintln!("retrobox-greeter: no user to log in: set `user =` in greeter.ini");
-                    return ExitCode::from(1);
-                };
-                eprintln!("lightdm: logging in {user}");
-                match d.login(&user, &cfg.session) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(e) => {
-                        eprintln!("retrobox-greeter: lightdm: {e}");
-                        ExitCode::from(1)
-                    }
-                }
-            }
-        },
+            Err(e) => Confirm::Abort(format!("lightdm: {e}")),
+        }
+    };
+
+    match x11::run(&cfg, &mut renderer, args.size, opts, &mut on_confirm) {
+        Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(10),
         Err(e) => {
             eprintln!("retrobox-greeter: {e}");

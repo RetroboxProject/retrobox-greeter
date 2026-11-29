@@ -108,6 +108,14 @@ pub fn date_text(lang: &str, weekday_mon0: u32, day: u32, month: u32) -> String 
     }
 }
 
+/// Shown above the clock when LightDM brought the greeter up as a lock screen.
+pub fn locked_text(lang: &str) -> &'static str {
+    match lang {
+        "es" => "Pantalla bloqueada",
+        _ => "Locked",
+    }
+}
+
 /// The "press A" line.
 pub fn hint_text(lang: &str) -> &'static str {
     match lang {

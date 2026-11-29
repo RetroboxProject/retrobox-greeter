@@ -4,6 +4,8 @@
 use std::{fs, path::Path};
 
 pub const SYSTEM_CONFIG: &str = "/etc/retrobox/greeter.ini";
+/// The session the Retrobox packages (retrobox-session-openbox) install.
+pub const DEFAULT_SESSION: &str = "retrobox-openbox";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -22,8 +24,11 @@ pub struct Config {
     pub swap_ab: bool,
     /// LightDM: account to log in; empty = the daemon's `select-user`/`autologin-user` hint, else the first human account.
     pub user: String,
-    /// LightDM: session to start; empty = the daemon's default (`user-session`).
+    /// LightDM: session to start. Defaults to `retrobox-openbox`; set it empty to use the daemon's
+    /// default (`user-session`).
     pub session: String,
+    /// `retrobox-lock`: lock the screen (back to this greeter) when the system suspends.
+    pub lock_on_suspend: bool,
     pub show_date: bool,
     pub show_battery: bool,
     pub show_network: bool,
@@ -41,7 +46,8 @@ impl Default for Config {
             hint: String::new(),
             swap_ab: false,
             user: String::new(),
-            session: String::new(),
+            session: DEFAULT_SESSION.into(),
+            lock_on_suspend: true,
             show_date: true,
             show_battery: true,
             show_network: true,
@@ -79,6 +85,7 @@ impl Config {
                 "swap_ab" => set_bool(&mut self.swap_ab, v),
                 "user" => self.user = v.into(),
                 "session" => self.session = v.into(),
+                "lock_on_suspend" => set_bool(&mut self.lock_on_suspend, v),
                 "show_date" => set_bool(&mut self.show_date, v),
                 "show_battery" => set_bool(&mut self.show_battery, v),
                 "show_network" => set_bool(&mut self.show_network, v),
@@ -134,5 +141,15 @@ mod tests {
         assert_eq!((c.user.as_str(), c.session.as_str()), ("pi", "retrobox"));
         assert_eq!(c.clock_format, "%H:%M:%S");
         assert_eq!(c.foreground, Config::default().foreground);
+    }
+
+    #[test]
+    fn session_defaults_to_retrobox_openbox_and_can_be_emptied() {
+        let mut c = Config::default();
+        assert_eq!(c.session, "retrobox-openbox");
+        assert!(c.lock_on_suspend);
+        c.apply("session =\nlock_on_suspend = no");
+        assert_eq!(c.session, "");
+        assert!(!c.lock_on_suspend);
     }
 }

@@ -1,0 +1,10 @@
+[package]
+name = "retrobox-lock"
+description = "Locks the screen (back to retrobox-greeter) when the system suspends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+greeter-ui = { path = "../greeter-ui" }
+zbus = "5"

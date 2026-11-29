@@ -102,7 +102,7 @@ jobs:
           pattern: deb-*
           merge-multiple: true
           path: dist
-      - name: Install the package and render a frame
+      - name: Install the package, render the frames and run the lock helper
         # Container jobs default to `sh` (dash), which has no `pipefail`.
         shell: bash
         run: |
@@ -112,6 +112,10 @@ jobs:
           apt-get install -y --no-install-recommends ./dist/retrobox-greeter_*_"${arch}".deb
           retrobox-greeter --png /tmp/greeter.png --preview
           test -s /tmp/greeter.png
+          retrobox-greeter --png /tmp/locked.png --preview --locked --error "Session not found"
+          test -s /tmp/locked.png
+          retrobox-lock --help
+          test -f /etc/xdg/autostart/retrobox-lock.desktop
 
   release:
     needs: [meta, smoke]
