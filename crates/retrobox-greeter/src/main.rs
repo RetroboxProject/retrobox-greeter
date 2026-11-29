@@ -1,9 +1,9 @@
 //! retrobox-greeter: press A (or Start) to continue.
 //!
-//! For now only the screen exists: `--png FILE` renders one frame and exits,
-//! `--demo` opens a window (Enter/Space = A, Esc = quit). LightDM and the
-//! controller input come next.
+//! `--png FILE` renders one frame and exits; `--demo` opens a window (Enter/Space,
+//! or A/Start on a gamepad, confirm; Esc quits). LightDM comes next.
 
+mod input;
 mod x11;
 
 use greeter_ui::{Battery, Config, Net, Renderer, Status};

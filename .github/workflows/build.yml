@@ -1,0 +1,152 @@
+name: build
+
+# push to main  -> pre-release  prerelease-<UTC timestamp>, version <last v* tag>+git<timestamp>
+# tag v*        -> release      <tag>, version <tag without the v>
+# pull requests -> build and smoke-test only
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md', 'LICENSE', '.gitignore']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  # Pre-releases kept on the Releases page; older ones are deleted together with their tag.
+  KEEP_PRERELEASES: 10
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.v.outputs.kind }}
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          set -euo pipefail
+          ts="$(date -u +%Y%m%d%H%M%S)"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            kind=release
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+          else
+            # Last v* tag reachable from here (never a prerelease-* one); 0.0.0 if there is none yet.
+            last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+            base="${last#v}"
+            version="${base:-0.0.0}+git${ts}"
+            if [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              kind=prerelease
+              tag="prerelease-${ts}"
+            else
+              kind=none
+              tag=""
+            fi
+          fi
+          {
+            echo "kind=$kind"
+            echo "version=$version"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "kind=$kind version=$version tag=$tag"
+
+  build:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest,    arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    # Debian 12 toolchain and glibc: the binary then runs on Debian 12/13 and Ubuntu 24.04.
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: packaging/deb/build-deb.sh --version "${{ needs.meta.outputs.version }}" --arch "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  smoke:
+    needs: [meta, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        image: ['debian:bookworm', 'debian:trixie', 'ubuntu:24.04']
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: dist
+      - name: Install the package and render a frame
+        run: |
+          set -euo pipefail
+          arch="$(dpkg --print-architecture)"
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ./dist/retrobox-greeter_*_"${arch}".deb
+          retrobox-greeter --png /tmp/greeter.png --preview
+          test -s /tmp/greeter.png
+
+  release:
+    needs: [meta, smoke]
+    if: needs.meta.outputs.kind != 'none'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KIND: ${{ needs.meta.outputs.kind }}
+      TAG: ${{ needs.meta.outputs.tag }}
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        run: cd dist && sha256sum ./*.deb > SHA256SUMS
+      - name: Publish
+        run: |
+          set -euo pipefail
+          if [[ "$KIND" == release ]]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" dist/* --clobber      # re-run of the same tag
+            else
+              gh release create "$TAG" dist/* --verify-tag \
+                --title "retrobox-greeter $VERSION" --generate-notes
+            fi
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Pre-release ${TAG#prerelease-} ($VERSION)" \
+              --notes "Automatic build of ${GITHUB_SHA::7} from main. Not for production."
+            # Keep only the newest KEEP_PRERELEASES; the timestamp in the tag sorts as text.
+            gh release list --limit 100 --json tagName,isPrerelease \
+              --jq '[.[] | select(.isPrerelease and (.tagName | startswith("prerelease-"))) | .tagName] | sort | reverse | .['"$KEEP_PRERELEASES"':][]' \
+              | while read -r old; do gh release delete "$old" --cleanup-tag --yes; done
+          fi

@@ -18,6 +18,8 @@ pub struct Config {
     pub lang: String,
     /// Replaces the translated "Press A to continue" line.
     pub hint: String,
+    /// Gamepad: confirm with the south button instead of the east one (A on a Nintendo layout).
+    pub swap_ab: bool,
     pub show_date: bool,
     pub show_battery: bool,
     pub show_network: bool,
@@ -33,6 +35,7 @@ impl Default for Config {
             clock_format: "%H:%M".into(),
             lang: String::new(),
             hint: String::new(),
+            swap_ab: false,
             show_date: true,
             show_battery: true,
             show_network: true,
@@ -67,6 +70,7 @@ impl Config {
                 "clock_format" if !v.is_empty() => self.clock_format = v.into(),
                 "lang" => self.lang = v.into(),
                 "hint" => self.hint = v.into(),
+                "swap_ab" => set_bool(&mut self.swap_ab, v),
                 "show_date" => set_bool(&mut self.show_date, v),
                 "show_battery" => set_bool(&mut self.show_battery, v),
                 "show_network" => set_bool(&mut self.show_network, v),
@@ -115,9 +119,10 @@ mod tests {
     #[test]
     fn parses_keys_and_ignores_junk() {
         let mut c = Config::default();
-        c.apply("[greeter]\n# x\nbackground = #102030\nshow_date=off\nnope\nclock_format = %H:%M:%S\nforeground=zzz");
+        c.apply("[greeter]\n# x\nbackground = #102030\nshow_date=off\nnope\nclock_format = %H:%M:%S\nswap_ab = yes\nforeground=zzz");
         assert_eq!(c.background, [0x10, 0x20, 0x30]);
         assert!(!c.show_date);
+        assert!(c.swap_ab);
         assert_eq!(c.clock_format, "%H:%M:%S");
         assert_eq!(c.foreground, Config::default().foreground);
     }

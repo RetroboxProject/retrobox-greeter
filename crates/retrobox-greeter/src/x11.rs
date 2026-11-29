@@ -2,6 +2,7 @@
 //! thing is an override-redirect window over the whole screen (`--fullscreen`);
 //! without it, a normal window of the given size, to try it under Xephyr or a WM.
 
+use crate::input::Pads;
 use greeter_ui::{Config, Renderer, Status};
 use std::{
     error::Error,
@@ -87,6 +88,7 @@ pub fn run(cfg: &Config, renderer: &mut Renderer, size: (u32, u32), fullscreen: 
     let mut pix = Pixmap::new(w, h).ok_or("bad size")?;
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let start = Instant::now();
+    let mut pads = Pads::new(cfg.swap_ab);
     let mut status = Status::read(&cfg.clock_format, &cfg.language());
     let mut last_status = Instant::now();
     let (mut cur_w, mut cur_h) = (w, h);
@@ -111,6 +113,10 @@ pub fn run(cfg: &Config, renderer: &mut Renderer, size: (u32, u32), fullscreen: 
                 }
                 _ => {}
             }
+        }
+
+        if pads.poll() {
+            return Ok(true);
         }
 
         // Status (clock, battery, network) once a second.
