@@ -51,6 +51,29 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
   `lightdm --test-mode --debug`.
 - The greeter is not resettable, so on a lock LightDM starts a fresh one.
 
+## Locking before a suspend (`retrobox-lock`)
+
+`retrobox-lock` holds a logind *delay* inhibitor on sleep. When the system is about to suspend it asks
+LightDM to lock the session, waits for the greeter to be on screen and lets the suspend go on; after the
+resume the greeter is what you see, and A takes you back to the session that was open.
+
+- **It must run inside the LightDM session.** LightDM puts `XDG_SESSION_PATH` and `XDG_SEAT_PATH` in the
+  environment of the sessions it starts, and `retrobox-lock` needs them. From ssh or a tty it says so and
+  exits. `retrobox-openbox-session` starts it through `/etc/retrobox/session.d/70-retrobox-lock`, and only
+  when LightDM is set to use this greeter (`greeter-session=retrobox-greeter`): locking into any other
+  greeter would leave the console asking for a password. (The session does not read `/etc/xdg/autostart`;
+  desktop sessions such as XFCE do, with `/etc/xdg/autostart/retrobox-lock.desktop`.)
+- **logind must wait long enough.** A delay inhibitor only holds the suspend for `InhibitDelayMaxSec`
+  (5 s by default; some images set much less, nx-debian's 250 ms among them), and the greeter needs
+  seconds to come up. The package installs `/etc/systemd/logind.conf.d/50-retrobox-lock.conf` (6 s; the
+  last drop-in wins, so it overrides an earlier one) and it applies after a reboot. Check with
+  `busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager InhibitDelayMaxUSec`
+  (`uint64 6000000`).
+- **Trying it from ssh:** take the variables from the session's own environment, e.g.
+  `eval "$(tr '\0' '\n' < /proc/$(pgrep -u "$USER" -x openbox)/environ | grep '^XDG_\(SESSION\|SEAT\)_PATH=' | sed 's/^/export /')"`,
+  then `retrobox-lock --now` locks at once, and `systemctl suspend` goes through the whole sequence.
+- `lock_on_suspend = no` in `greeter.ini` turns the waiting off.
+
 ## Packages and releases
 
 `packaging/deb/build-deb.sh --version X` builds `dist/retrobox-greeter_X_<arch>.deb` from

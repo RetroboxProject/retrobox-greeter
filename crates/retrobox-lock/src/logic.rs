@@ -11,6 +11,22 @@
 
 use std::time::{Duration, Instant};
 
+/// Why retrobox-lock cannot lock from where it was started.
+pub const NOT_LIGHTDM: &str = "XDG_SESSION_PATH / XDG_SEAT_PATH are not set, so this is not a LightDM session: \
+retrobox-lock has to run inside it (retrobox-openbox-session starts it through \
+/etc/retrobox/session.d/70-retrobox-lock), not from ssh or a tty";
+
+/// The D-Bus object that locks: LightDM's own for this session (it gives the greeter `select-user`, so
+/// the right account is the one logged back in), else the seat's. LightDM puts both paths in the
+/// environment of the sessions it starts, and nowhere else.
+pub fn lock_target(session: Option<&str>, seat: Option<&str>) -> Result<(String, &'static str), String> {
+    match (session.filter(|p| !p.is_empty()), seat.filter(|p| !p.is_empty())) {
+        (Some(p), _) => Ok((p.into(), "org.freedesktop.DisplayManager.Session")),
+        (_, Some(p)) => Ok((p.into(), "org.freedesktop.DisplayManager.Seat")),
+        _ => Err(NOT_LIGHTDM.into()),
+    }
+}
+
 pub trait Backend {
     /// Holding it delays the suspend; dropping it lets the suspend go on.
     type Inhibitor;
@@ -142,6 +158,24 @@ mod tests {
 
     fn locker(log: &Rc<RefCell<Log>>, enabled: bool, patience_ms: u64) -> Locker<Fake> {
         Locker::new(Fake(log.clone()), enabled, Duration::from_millis(patience_ms), Duration::from_millis(1))
+    }
+
+    #[test]
+    fn lock_target_prefers_the_session_then_the_seat() {
+        let sess = "/org/freedesktop/DisplayManager/Session3";
+        let seat = "/org/freedesktop/DisplayManager/Seat0";
+        assert_eq!(lock_target(Some(sess), Some(seat)).unwrap(), (sess.to_string(), "org.freedesktop.DisplayManager.Session"));
+        assert_eq!(lock_target(None, Some(seat)).unwrap(), (seat.to_string(), "org.freedesktop.DisplayManager.Seat"));
+        // an exported but empty variable counts as unset
+        assert_eq!(lock_target(Some(""), Some(seat)).unwrap().1, "org.freedesktop.DisplayManager.Seat");
+    }
+
+    #[test]
+    fn lock_target_outside_lightdm_says_where_to_run_it() {
+        for (a, b) in [(None, None), (Some(""), Some(""))] {
+            let e = lock_target(a, b).unwrap_err();
+            assert!(e.contains("not a LightDM session") && e.contains("70-retrobox-lock"), "{e}");
+        }
     }
 
     #[test]

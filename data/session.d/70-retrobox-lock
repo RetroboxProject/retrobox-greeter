@@ -1,0 +1,44 @@
+#!/bin/sh
+# Run by retrobox-openbox-session (retrobox-system-settings) at every start, before Openbox:
+# retrobox-lock, which locks the screen (retrobox-greeter) before a suspend.
+#
+# It has to start from the session, not from a shell: LightDM puts XDG_SESSION_PATH and
+# XDG_SEAT_PATH in the environment of the sessions it starts, and retrobox-lock needs them to ask
+# LightDM to lock. (The session does not read /etc/xdg/autostart, which is for desktop sessions.)
+# One at a time: a session started again does not add a second one.
+set -eu
+
+command -v retrobox-lock > /dev/null 2>&1 || exit 0
+
+if [ -z "${XDG_SESSION_PATH:-}${XDG_SEAT_PATH:-}" ]; then
+    echo "70-retrobox-lock: not a LightDM session (XDG_SESSION_PATH and XDG_SEAT_PATH are not set): no lock before a suspend"
+    exit 0
+fi
+
+# Only when LightDM is set to use retrobox-greeter (see examples/50-retrobox-greeter.conf): locking into
+# any other greeter would leave the console asking for a password.
+# RETROBOX_LIGHTDM_CONF names other files, for the tests.
+conf="${RETROBOX_LIGHTDM_CONF:-/etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /etc/xdg/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf}"
+use_greeter=no
+for file in ${conf}; do
+    [ -r "${file}" ] || continue
+    if grep -Eq '^[[:space:]]*greeter-session[[:space:]]*=[[:space:]]*retrobox-greeter[[:space:]]*$' "${file}"; then
+        use_greeter=yes
+    fi
+done
+if [ "${use_greeter}" != yes ]; then
+    echo "70-retrobox-lock: LightDM does not use retrobox-greeter (greeter-session=retrobox-greeter): no lock before a suspend"
+    exit 0
+fi
+
+lock="${XDG_RUNTIME_DIR:-/tmp}/retrobox-lock.lock"
+logs="${XDG_STATE_HOME:-${HOME}/.local/state}/retrobox/logs"
+mkdir -p "${logs}"
+log="${logs}/lock.log"
+
+if command -v flock > /dev/null 2>&1; then
+    # the lock stays held by the program for as long as it runs
+    nohup flock -n "${lock}" retrobox-lock >> "${log}" 2>&1 &
+else
+    nohup retrobox-lock >> "${log}" 2>&1 &
+fi

@@ -38,8 +38,8 @@ strip --strip-unneeded            "$STAGE/usr/bin/retrobox-greeter"
 install -Dm755 "$LOCK_BIN"        "$STAGE/usr/bin/retrobox-lock"
 strip --strip-unneeded            "$STAGE/usr/bin/retrobox-lock"
 install -Dm644 data/xdg-autostart/retrobox-lock.desktop "$STAGE/etc/xdg/autostart/retrobox-lock.desktop"
-install -Dm644 data/systemd/retrobox-lock-logind.conf \
-    "$STAGE/usr/share/retrobox-greeter/examples/retrobox-lock-logind.conf"
+install -Dm755 data/session.d/70-retrobox-lock "$STAGE/etc/retrobox/session.d/70-retrobox-lock"
+install -Dm644 data/systemd/retrobox-lock-logind.conf "$STAGE/etc/systemd/logind.conf.d/50-retrobox-lock.conf"
 install -Dm644 data/greeter.ini   "$STAGE/etc/retrobox/greeter.ini"
 install -Dm644 data/pam/retrobox-greeter "$STAGE/etc/pam.d/retrobox-greeter"
 install -Dm644 data/xgreeters/retrobox-greeter.desktop "$STAGE/usr/share/xgreeters/retrobox-greeter.desktop"
@@ -48,7 +48,8 @@ install -Dm644 data/lightdm.conf.d/50-retrobox-greeter.conf \
 install -Dm644 packaging/deb/copyright "$STAGE/usr/share/doc/retrobox-greeter/copyright"
 
 mkdir -p "$STAGE/DEBIAN"
-printf '%s\n' /etc/retrobox/greeter.ini /etc/pam.d/retrobox-greeter /etc/xdg/autostart/retrobox-lock.desktop > "$STAGE/DEBIAN/conffiles"
+printf '%s\n' /etc/retrobox/greeter.ini /etc/pam.d/retrobox-greeter /etc/xdg/autostart/retrobox-lock.desktop \
+    /etc/retrobox/session.d/70-retrobox-lock /etc/systemd/logind.conf.d/50-retrobox-lock.conf > "$STAGE/DEBIAN/conffiles"
 cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: retrobox-greeter
 Version: $VERSION
@@ -66,9 +67,10 @@ Description: Switch-style press-A-to-continue greeter for LightDM
  keyboard. It does not ask for a password. Installing it does not switch
  LightDM over: see /usr/share/retrobox-greeter/examples.
  .
- Also installs retrobox-lock, started with the user's session, which locks
- the screen before a suspend: after the resume the greeter is shown, and A
- returns to the session that was already open.
+ Also installs retrobox-lock, which locks the screen before a suspend: after
+ the resume the greeter is shown, and A returns to the session that was already
+ open. retrobox-openbox-session starts it (/etc/retrobox/session.d/70-retrobox-lock),
+ and a desktop session does through /etc/xdg/autostart.
 CONTROL
 
 mkdir -p "$OUT"

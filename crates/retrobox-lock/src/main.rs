@@ -10,7 +10,7 @@
 mod logic;
 
 use greeter_ui::Config;
-use logic::{Backend, Locker};
+use logic::{lock_target, Backend, Locker};
 use std::{process::ExitCode, time::Duration};
 use zbus::{
     blocking::{Connection, Proxy},
@@ -63,16 +63,15 @@ impl Backend for Dbus {
     }
 
     fn lock(&mut self) -> Result<(), String> {
-        // LightDM puts these in the session's environment. The session one locks *this* session,
-        // so the greeter gets `select-user`; the seat one is the fallback.
-        let (path, iface) = match (std::env::var("XDG_SESSION_PATH"), std::env::var("XDG_SEAT_PATH")) {
-            (Ok(p), _) if !p.is_empty() => (p, "org.freedesktop.DisplayManager.Session"),
-            (_, Ok(p)) if !p.is_empty() => (p, "org.freedesktop.DisplayManager.Seat"),
-            _ => return Err("XDG_SESSION_PATH / XDG_SEAT_PATH are not set: not a LightDM session".into()),
-        };
+        let (path, iface) = lock_target_from_env()?;
         let p = Proxy::new(&self.conn, DM, path.as_str(), iface).map_err(|e| e.to_string())?;
         p.call::<_, _, ()>("Lock", &()).map_err(|e| format!("LightDM Lock: {e}"))
     }
+}
+
+/// Where to ask LightDM to lock, from the environment it gave the session.
+fn lock_target_from_env() -> Result<(String, &'static str), String> {
+    lock_target(std::env::var("XDG_SESSION_PATH").ok().as_deref(), std::env::var("XDG_SEAT_PATH").ok().as_deref())
 }
 
 fn main() -> ExitCode {
@@ -95,6 +94,15 @@ fn main() -> ExitCode {
     }
 
     let cfg = Config::load(config.as_deref());
+    if !now && !cfg.lock_on_suspend {
+        eprintln!("retrobox-lock: lock_on_suspend = no, nothing to do");
+        return ExitCode::SUCCESS;
+    }
+    // Waiting for suspends from a place that cannot lock would only look as if it worked.
+    if let Err(e) = lock_target_from_env() {
+        eprintln!("retrobox-lock: {e}");
+        return ExitCode::from(1);
+    }
     let dbus = match Dbus::connect() {
         Ok(d) => d,
         Err(e) => {
@@ -113,11 +121,6 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         };
-    }
-
-    if !cfg.lock_on_suspend {
-        eprintln!("retrobox-lock: lock_on_suspend = no, nothing to do");
-        return ExitCode::SUCCESS;
     }
 
     // Subscribe before taking the inhibitor, so no suspend slips between the two.
