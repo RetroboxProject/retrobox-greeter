@@ -32,10 +32,14 @@ chmod 755 "$STAGE"
 install -Dm755 "$BIN"             "$STAGE/usr/bin/retrobox-greeter"
 strip --strip-unneeded            "$STAGE/usr/bin/retrobox-greeter"
 install -Dm644 data/greeter.ini   "$STAGE/etc/retrobox/greeter.ini"
+install -Dm644 data/pam/retrobox-greeter "$STAGE/etc/pam.d/retrobox-greeter"
+install -Dm644 data/xgreeters/retrobox-greeter.desktop "$STAGE/usr/share/xgreeters/retrobox-greeter.desktop"
+install -Dm644 data/lightdm.conf.d/50-retrobox-greeter.conf \
+    "$STAGE/usr/share/doc/retrobox-greeter/examples/50-retrobox-greeter.conf"
 install -Dm644 packaging/deb/copyright "$STAGE/usr/share/doc/retrobox-greeter/copyright"
 
 mkdir -p "$STAGE/DEBIAN"
-echo "/etc/retrobox/greeter.ini" > "$STAGE/DEBIAN/conffiles"
+printf '%s\n' /etc/retrobox/greeter.ini /etc/pam.d/retrobox-greeter > "$STAGE/DEBIAN/conffiles"
 cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: retrobox-greeter
 Version: $VERSION
@@ -50,7 +54,8 @@ Recommends: lightdm
 Description: Switch-style press-A-to-continue greeter for LightDM
  A plain lock screen with the time, battery and network status and a
  "Press A to continue" line, confirmed with a gamepad (A or Start) or the
- keyboard. It does not ask for a password.
+ keyboard. It does not ask for a password. Installing it does not switch
+ LightDM over: see /usr/share/doc/retrobox-greeter/examples.
 CONTROL
 
 mkdir -p "$OUT"

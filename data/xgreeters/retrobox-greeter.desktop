@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=Retrobox Greeter
+Comment=Press A to continue
+Exec=retrobox-greeter

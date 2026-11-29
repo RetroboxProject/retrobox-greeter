@@ -4,14 +4,14 @@ A press-A-to-continue greeter / lock screen for LightDM in the style of the Swit
 and of [retrobox-overlay](https://github.com/RetroboxProject/retrobox-overlay): a plain background,
 the time, the battery and the network, and a "Press A to continue" line. No password.
 
-**Status:** the screen, an X11 window and gamepad input (A / Start, through evdev) exist, and the
-`.deb` packages are built by CI. LightDM's protocol (authenticate without a prompt, start the
-session) is still to do, so installing the package does not make LightDM use it yet.
+**Status:** the screen, an X11 window, gamepad input (A / Start, through evdev) and LightDM's greeter
+protocol exist, and the `.deb` packages are built by CI. The protocol side is tested against a fake
+daemon, not yet against a real LightDM.
 
 ## Layout
 
 - `crates/greeter-ui`: drawing (tiny-skia + fontdue), sysfs status, `greeter.ini`. No windowing.
-- `crates/retrobox-greeter`: the binary: the X11 window (`x11.rs`) and gamepads (`input.rs`); LightDM comes next.
+- `crates/retrobox-greeter`: the binary: the X11 window (`x11.rs`), gamepads (`input.rs`) and the LightDM protocol (`lightdm.rs`).
 
 ## Trying it (no LightDM, no Switch needed)
 
@@ -31,6 +31,24 @@ user it runs as (`lightdm`) must be in the `input` group; without access it stil
 keyboard. It prints `input: gamepad found: ...` to stderr, which is the quickest way to check it.
 
 Exit status: 0 = confirmed (prints `unlock`), 10 = closed, 1 = error, 2 = usage.
+
+## LightDM
+
+The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHTDM_TO_SERVER_FD` /
+`LIGHTDM_FROM_SERVER_FD`, big-endian `u32` ids, lengths and string lengths. On A / Start the greeter sends
+`authenticate <user>` and `start_session <session>`. Started by LightDM it runs fullscreen; outside it,
+`--demo` is unchanged.
+
+- **Who:** `user =` in `greeter.ini`, else the daemon's `select-user` / `autologin-user` hint, else the
+  lowest-uid normal account. `session =` picks the session, empty = LightDM's `user-session`.
+- **No password:** the package installs `/etc/pam.d/retrobox-greeter` (`pam_permit`, but only for uid >= 1000
+  with a real shell, since the greeter runs as `lightdm` and names the account itself). If PAM still asks for
+  a password the greeter cancels and exits with `PAM asked for a password`.
+- **Switching on:** installing does not change LightDM. Copy
+  `/usr/share/doc/retrobox-greeter/examples/50-retrobox-greeter.conf` to `/etc/lightdm/lightdm.conf.d/`
+  (`greeter-session=retrobox-greeter`, `pam-service=retrobox-greeter`), and delete it to go back. Try it first with
+  `lightdm --test-mode --debug`.
+- The greeter is not resettable, so on a lock LightDM starts a fresh one.
 
 ## Packages and releases
 
