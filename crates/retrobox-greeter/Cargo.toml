@@ -1,0 +1,11 @@
+[package]
+name = "retrobox-greeter"
+description = "Switch-style press-A-to-continue greeter for LightDM (X11)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+greeter-ui = { path = "../greeter-ui" }
+x11rb = "0.13"
+tiny-skia = "0.11"

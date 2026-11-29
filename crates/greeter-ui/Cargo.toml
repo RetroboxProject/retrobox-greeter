@@ -1,0 +1,11 @@
+[package]
+name = "greeter-ui"
+description = "Drawing, status and config for the Retrobox lock/greeter screen (no windowing)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tiny-skia = "0.11"
+fontdue = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
