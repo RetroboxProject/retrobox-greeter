@@ -103,6 +103,7 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Install the package and render a frame
+        shell: bash
         run: |
           set -euo pipefail
           arch="$(dpkg --print-architecture)"
