@@ -59,7 +59,7 @@ impl fmt::Display for Error {
             Error::Protocol(s) => write!(f, "protocol error: {s}"),
             Error::NeedsPassword => write!(
                 f,
-                "PAM asked for a password: set pam-service=retrobox-greeter (see /usr/share/doc/retrobox-greeter/examples)"
+                "PAM asked for a password: set pam-service=retrobox-greeter (see /usr/share/retrobox-greeter/examples)"
             ),
             Error::Denied(rc) => write!(f, "authentication refused (PAM result {rc})"),
             Error::SessionFailed => write!(f, "the daemon could not start the session"),

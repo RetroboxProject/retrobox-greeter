@@ -103,6 +103,7 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Install the package and render a frame
+        # Container jobs default to `sh` (dash), which has no `pipefail`.
         shell: bash
         run: |
           set -euo pipefail

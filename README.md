@@ -45,7 +45,7 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
   with a real shell, since the greeter runs as `lightdm` and names the account itself). If PAM still asks for
   a password the greeter cancels and exits with `PAM asked for a password`.
 - **Switching on:** installing does not change LightDM. Copy
-  `/usr/share/doc/retrobox-greeter/examples/50-retrobox-greeter.conf` to `/etc/lightdm/lightdm.conf.d/`
+  `/usr/share/retrobox-greeter/examples/50-retrobox-greeter.conf` to `/etc/lightdm/lightdm.conf.d/`
   (`greeter-session=retrobox-greeter`, `pam-service=retrobox-greeter`), and delete it to go back. Try it first with
   `lightdm --test-mode --debug`.
 - The greeter is not resettable, so on a lock LightDM starts a fresh one.
