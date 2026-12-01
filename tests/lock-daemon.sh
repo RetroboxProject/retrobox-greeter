@@ -3,6 +3,7 @@
 # on a private bus, with Xvfb for the X idle time. No root, no real session.
 #   RETROBOX_LOCK=path/to/retrobox-lock bash tests/lock-daemon.sh
 #   (needs dbus-daemon, python3-dbus, python3-gi, Xvfb and xdotool)
+#   (RETROBOX_INPUT_DIR is set to an empty directory: no pads, and /dev/input permissions do not matter)
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,6 +26,10 @@ killp() { local p; for p in "$@"; do [ -n "${p}" ] && [ "${p}" != 0 ] && kill "$
 cleanup() { killp "${LP:-}" "${FP:-}" "${DBUS_PID:-}" "${XVFB}"; rm -rf "${tmp}"; }
 trap cleanup EXIT
 export DISPLAY="${DISP}"
+# No pads here: an empty input directory, so the idle lock does not depend on whether the user
+# running the test may read the real /dev/input (a CI runner may not: then it turns itself off).
+mkdir "${tmp}/input"
+export RETROBOX_INPUT_DIR="${tmp}/input"
 
 dbus-daemon --session --nofork --print-address=3 3> "${tmp}/addr" 2> /dev/null &
 DBUS_PID=$!
@@ -67,9 +72,12 @@ me="$(id -u)"
 begin
 check "starts, takes the sleep inhibitor" test "$(count 'inhibit:sleep:delay')" -eq 1
 check "...and says what it watches" grep -q 'idle lock: 3 s' "${tmp}/err"
+# without this the "never locks" checks below could pass for the wrong reason
+sleep 1.5
+check "...and the idle lock is on (the pads can be read)" bash -c '! grep -q "cannot read /dev/input" "$1"' _ "${tmp}/err"
 
 # --- idle
-sleep 5.2
+sleep 3.7
 check "idle for idle_lock seconds: locks" locked_times 1
 check "...and says so" grep -q 'idle for' "${tmp}/err"
 sleep 3.0

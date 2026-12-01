@@ -85,6 +85,12 @@ fn set_nonblocking(dev: &Device) -> bool {
     fcntl(dev.as_raw_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).is_ok()
 }
 
+/// Where the event nodes are. `RETROBOX_INPUT_DIR` points the scan elsewhere (the tests use an
+/// empty directory, so they do not depend on who may read the real `/dev/input`).
+fn input_dir() -> PathBuf {
+    std::env::var_os("RETROBOX_INPUT_DIR").map_or_else(|| PathBuf::from("/dev/input"), PathBuf::from)
+}
+
 impl Pads {
     pub fn new(grab: bool) -> Self {
         Self { grab, pads: Vec::new(), seen: HashSet::new(), last_scan: None, nodes: 0, readable: 0 }
@@ -144,7 +150,7 @@ impl Pads {
     }
 
     fn scan(&mut self) {
-        let Ok(rd) = fs::read_dir("/dev/input") else { return };
+        let Ok(rd) = fs::read_dir(input_dir()) else { return };
         let mut present = HashSet::new();
         let (mut nodes, mut readable) = (0, 0);
         for e in rd.flatten() {
