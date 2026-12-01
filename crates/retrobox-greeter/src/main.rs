@@ -4,15 +4,16 @@
 //! or A/Start on a gamepad, confirm; Esc quits). Started by LightDM (its pipe fds are in the
 //! environment) it runs fullscreen and, on confirm, logs the user in without a password.
 
-mod input;
+mod keys;
 mod lightdm;
+mod screen;
 mod x11;
 
 use greeter_ui::{Battery, Config, Net, Renderer, Status, View};
 use x11::{Confirm, Opts};
 use std::{fs, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "usage: retrobox-greeter (--demo [--fullscreen] | --png FILE [--preview]) [--locked] [--error TEXT] [--size WxH] [--config FILE]";
+const USAGE: &str = "usage: retrobox-greeter (--demo [--fullscreen] | --png FILE [--preview]) [--locked [--progress N] [--fade F]] [--error TEXT] [--size WxH] [--config FILE]";
 
 struct Args {
     png: Option<PathBuf>,
@@ -23,12 +24,15 @@ struct Args {
     locked: bool,
     /// Show this error line, to see how it looks.
     error: Option<String>,
+    /// With `--png --locked`: presses already made (the dots), and how far the fade to black is.
+    progress: u32,
+    fade: f32,
     size: (u32, u32),
     config: Option<PathBuf>,
 }
 
 fn parse(under_lightdm: bool) -> Result<Args, String> {
-    let mut a = Args { png: None, demo: false, fullscreen: false, preview: false, locked: false, error: None, size: (1280, 720), config: None };
+    let mut a = Args { png: None, demo: false, fullscreen: false, preview: false, locked: false, error: None, progress: 0, fade: 0.0, size: (1280, 720), config: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -38,6 +42,8 @@ fn parse(under_lightdm: bool) -> Result<Args, String> {
             "--preview" => a.preview = true,
             "--locked" => a.locked = true,
             "--error" => a.error = Some(it.next().ok_or("--error needs a text")?),
+            "--progress" => a.progress = it.next().and_then(|v| v.parse().ok()).ok_or("--progress needs a number")?,
+            "--fade" => a.fade = it.next().and_then(|v| v.parse().ok()).ok_or("--fade needs a number (0 to 1)")?,
             "--config" => a.config = Some(it.next().ok_or("--config needs a file")?.into()),
             "--size" => {
                 let v = it.next().ok_or("--size needs WxH")?;
@@ -85,7 +91,7 @@ fn main() -> ExitCode {
             st.battery = Some(Battery { percent: 87, charging: false });
             st.net = Net::Wifi;
         }
-        let view = View { locked: args.locked, error: args.error.as_deref() };
+        let view = View { locked: args.locked, error: args.error.as_deref(), progress: (args.progress, cfg.unlock_presses), fade: args.fade };
         let pix = renderer.render(args.size.0, args.size.1, &cfg, &st, view, 0.6);
         if let Err(e) = pix.save_png(path) {
             eprintln!("retrobox-greeter: {}: {e}", path.display());

@@ -72,7 +72,35 @@ resume the greeter is what you see, and A takes you back to the session that was
 - **Trying it from ssh:** take the variables from the session's own environment, e.g.
   `eval "$(tr '\0' '\n' < /proc/$(pgrep -u "$USER" -x openbox)/environ | grep '^XDG_\(SESSION\|SEAT\)_PATH=' | sed 's/^/export /')"`,
   then `retrobox-lock --now` locks at once, and `systemctl suspend` goes through the whole sequence.
-- `lock_on_suspend = no` in `greeter.ini` turns the waiting off.
+- **Idle lock:** after `idle_lock` seconds (default 300, `0` = off) without input it locks. Input is the X
+  server's idle time (keyboard, mouse, touch) and the gamepads, which X knows nothing about. It only counts
+  while nothing holds a blocking `idle` inhibitor of the user: retrobox-core holds one for as long as a game
+  runs and nothing in the menus, so this is EmulationStation only (a video in Kodi holds one as well).
+  After an unlock, or after a game quits, the count starts from zero. If `/dev/input` cannot be read
+  (the user is not in `input`) the idle lock turns itself off, because pads would never count.
+  `retrobox-lock --status` prints what it sees every second (and locks nothing), to check it on the console.
+- **logind's `lock-session`** (`loginctl lock-session`) locks too.
+- `lock_on_suspend = no` turns the lock before a suspend off.
+
+## The lock screen
+
+Reached by `retrobox-lock` (below); it is the same greeter, started by LightDM with the `lock-screen`
+hint. It shows the time and the status, and **does not say how to unlock**:
+
+- **Unlock:** the same button, three times in a row (a gamepad's or the keyboard's: Switch-style), each
+  within `unlock_window` seconds of the last; another button, or too long a pause, starts the count again;
+  a key held down is one press. Or one swipe of a finger or the mouse (`swipe_distance`). Dots show the
+  count once the first press is in. `unlock_presses`, `unlock_window`, `swipe_distance` in `greeter.ini`.
+- **Fade:** it fades to black (`fade_ms`) before handing over to the session.
+- **Screen off:** `lock_screen_off` seconds after the last input the greeter turns the screen off, by the
+  backlight's `bl_power` (the package puts `lightdm` in `video`; X's DPMS is the fallback, which the Switch's
+  X driver ignores). The first input after that only turns it on. A resume turns it on too.
+  The greeter never leaves it dark: it lights it when it exits, when it is stopped (SIGTERM) and when it starts.
+- **Pads are grabbed while it is up** (EVIOCGRAB, the package puts `lightdm` in `input`): what is pressed on
+  the lock screen does not reach EmulationStation, the game or retrobox-inputd, which read the pads
+  themselves and do not care which VT is on screen. Keyboard, mouse and touch need no grab: Xorg lets go of
+  them when the VT changes.
+- The **login** screen (no `lock-screen` hint) is unchanged: "Press A to continue", one press.
 
 ## Packages and releases
 

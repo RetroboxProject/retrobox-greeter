@@ -492,7 +492,9 @@ name = "greeter-ui"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "evdev",
  "fontdue",
+ "nix",
  "tiny-skia",
 ]
 
@@ -762,9 +764,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 name = "retrobox-greeter"
 version = "0.1.0"
 dependencies = [
- "evdev",
  "greeter-ui",
- "nix",
  "tiny-skia",
  "x11rb",
 ]
@@ -774,6 +774,7 @@ name = "retrobox-lock"
 version = "0.1.0"
 dependencies = [
  "greeter-ui",
+ "x11rb",
  "zbus",
 ]
 

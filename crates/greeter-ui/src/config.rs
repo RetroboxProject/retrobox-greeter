@@ -29,6 +29,19 @@ pub struct Config {
     pub session: String,
     /// `retrobox-lock`: lock the screen (back to this greeter) when the system suspends.
     pub lock_on_suspend: bool,
+    /// `retrobox-lock`: lock after this many seconds without input while nothing inhibits idling
+    /// (EmulationStation: a running game holds an idle inhibitor). 0 = never.
+    pub idle_lock: u32,
+    /// Lock screen: how many presses in a row of the same button (pad or keyboard) unlock it.
+    pub unlock_presses: u32,
+    /// Lock screen: the most seconds between two of those presses.
+    pub unlock_window: f32,
+    /// Lock screen: a finger or mouse drag this long (percent of the screen's shorter side) unlocks it.
+    pub swipe_distance: u32,
+    /// Lock screen: seconds after the last input before the greeter turns the screen off. 0 = never.
+    pub lock_screen_off: u32,
+    /// Milliseconds of the fade to black when it unlocks. 0 = none.
+    pub fade_ms: u32,
     pub show_date: bool,
     pub show_battery: bool,
     pub show_network: bool,
@@ -48,6 +61,12 @@ impl Default for Config {
             user: String::new(),
             session: DEFAULT_SESSION.into(),
             lock_on_suspend: true,
+            idle_lock: 300,
+            unlock_presses: 3,
+            unlock_window: 2.0,
+            swipe_distance: 25,
+            lock_screen_off: 10,
+            fade_ms: 250,
             show_date: true,
             show_battery: true,
             show_network: true,
@@ -86,6 +105,12 @@ impl Config {
                 "user" => self.user = v.into(),
                 "session" => self.session = v.into(),
                 "lock_on_suspend" => set_bool(&mut self.lock_on_suspend, v),
+                "idle_lock" => set_num(&mut self.idle_lock, v, 0, 86_400),
+                "unlock_presses" => set_num(&mut self.unlock_presses, v, 1, 10),
+                "unlock_window" => set_num(&mut self.unlock_window, v, 0.3, 10.0),
+                "swipe_distance" => set_num(&mut self.swipe_distance, v, 5, 90),
+                "lock_screen_off" => set_num(&mut self.lock_screen_off, v, 0, 86_400),
+                "fade_ms" => set_num(&mut self.fade_ms, v, 0, 2_000),
                 "show_date" => set_bool(&mut self.show_date, v),
                 "show_battery" => set_bool(&mut self.show_battery, v),
                 "show_network" => set_bool(&mut self.show_network, v),
@@ -107,6 +132,15 @@ impl Config {
         };
         let code: String = raw.chars().take(2).collect::<String>().to_lowercase();
         if code.len() == 2 { code } else { "en".into() }
+    }
+}
+
+/// A number in `lo..=hi`; text that is not one, or is out of range, leaves the value as it was.
+fn set_num<T: std::str::FromStr + PartialOrd + Copy>(out: &mut T, v: &str, lo: T, hi: T) {
+    if let Ok(n) = v.parse::<T>() {
+        if n >= lo && n <= hi {
+            *out = n;
+        }
     }
 }
 
@@ -151,5 +185,18 @@ mod tests {
         c.apply("session =\nlock_on_suspend = no");
         assert_eq!(c.session, "");
         assert!(!c.lock_on_suspend);
+    }
+
+    #[test]
+    fn lock_settings_parse_and_ignore_bad_values() {
+        let mut c = Config::default();
+        assert_eq!((c.idle_lock, c.unlock_presses, c.lock_screen_off, c.fade_ms), (300, 3, 10, 250));
+        c.apply("idle_lock = 120\nunlock_presses = 5\nunlock_window = 1.5\nswipe_distance = 40\nlock_screen_off = 0\nfade_ms = 400");
+        assert_eq!((c.idle_lock, c.unlock_presses, c.swipe_distance, c.lock_screen_off, c.fade_ms), (120, 5, 40, 0, 400));
+        assert!((c.unlock_window - 1.5).abs() < f32::EPSILON);
+        // out of range, or not numbers: kept as they were
+        c.apply("unlock_presses = 0\nunlock_presses = 99\nunlock_window = fast\nswipe_distance = 1\nidle_lock = -5");
+        assert_eq!((c.unlock_presses, c.swipe_distance, c.idle_lock), (5, 40, 120));
+        assert!((c.unlock_window - 1.5).abs() < f32::EPSILON);
     }
 }

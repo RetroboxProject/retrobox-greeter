@@ -48,6 +48,7 @@ install -Dm644 data/lightdm.conf.d/50-retrobox-greeter.conf \
 install -Dm644 packaging/deb/copyright "$STAGE/usr/share/doc/retrobox-greeter/copyright"
 
 mkdir -p "$STAGE/DEBIAN"
+install -m755 packaging/deb/postinst "$STAGE/DEBIAN/postinst"
 printf '%s\n' /etc/retrobox/greeter.ini /etc/pam.d/retrobox-greeter /etc/xdg/autostart/retrobox-lock.desktop \
     /etc/retrobox/session.d/70-retrobox-lock /etc/systemd/logind.conf.d/50-retrobox-lock.conf > "$STAGE/DEBIAN/conffiles"
 cat > "$STAGE/DEBIAN/control" <<CONTROL

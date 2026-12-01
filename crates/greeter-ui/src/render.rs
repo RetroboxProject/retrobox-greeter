@@ -34,6 +34,11 @@ pub struct View<'a> {
     pub locked: bool,
     /// The last attempt to continue failed: shown in red above the hint.
     pub error: Option<&'a str>,
+    /// Lock screen: presses of the unlock button so far, and how many are needed. Dots under the
+    /// date once the first one is in; nothing before, so the screen does not say how to unlock.
+    pub progress: (u32, u32),
+    /// 0.0 = as drawn, 1.0 = black: the fade when it unlocks.
+    pub fade: f32,
 }
 
 pub struct Renderer {
@@ -107,27 +112,35 @@ impl Renderer {
             self.network(pix, st.net, x, cy, s, cfg);
         }
 
-        // "Press A" hint, bottom centre, pulsing slowly.
-        let pulse = 0.5 + 0.5 * (t * std::f32::consts::TAU / 2.4).sin();
-        let alpha = 0.62 + 0.38 * pulse;
-        let lang = cfg.language();
-        let hint = if cfg.hint.is_empty() { hint_text(&lang) } else { cfg.hint.as_str() };
-        let px = 30.0 * s;
-        let r = 23.0 * s;
-        let gap = 18.0 * s;
-        let tw = self.measure(hint, px, false);
-        let total = 2.0 * r + gap + tw;
-        let x0 = (w - total) / 2.0;
         let base = h - 72.0 * s;
-        let (bcx, bcy) = (x0 + r, base - 10.0 * s);
-        if let Some(c) = PathBuilder::from_circle(bcx, bcy, r) {
-            let stroke = Stroke { width: 2.6 * s, ..Stroke::default() };
-            pix.stroke_path(&c, &paint(accent, alpha), &stroke, Transform::identity(), None);
+        if view.locked {
+            // No hint: unlocking is not suggested. Just the progress of a run of presses.
+            let (done, needed) = view.progress;
+            if done > 0 && needed > 1 {
+                self.progress_dots(pix, done.min(needed), needed, (w / 2.0, clock_base + 128.0 * s), s, cfg);
+            }
+        } else {
+            // "Press A" hint, bottom centre, pulsing slowly.
+            let pulse = 0.5 + 0.5 * (t * std::f32::consts::TAU / 2.4).sin();
+            let alpha = 0.62 + 0.38 * pulse;
+            let lang = cfg.language();
+            let hint = if cfg.hint.is_empty() { hint_text(&lang) } else { cfg.hint.as_str() };
+            let px = 30.0 * s;
+            let r = 23.0 * s;
+            let gap = 18.0 * s;
+            let tw = self.measure(hint, px, false);
+            let total = 2.0 * r + gap + tw;
+            let x0 = (w - total) / 2.0;
+            let (bcx, bcy) = (x0 + r, base - 10.0 * s);
+            if let Some(c) = PathBuilder::from_circle(bcx, bcy, r) {
+                let stroke = Stroke { width: 2.6 * s, ..Stroke::default() };
+                pix.stroke_path(&c, &paint(accent, alpha), &stroke, Transform::identity(), None);
+            }
+            let apx = 27.0 * s;
+            let aw = self.measure("A", apx, true);
+            self.text(pix, "A", apx, true, bcx - aw / 2.0, bcy + 0.36 * apx, accent, alpha);
+            self.text(pix, hint, px, false, x0 + 2.0 * r + gap, base, fg, alpha);
         }
-        let apx = 27.0 * s;
-        let aw = self.measure("A", apx, true);
-        self.text(pix, "A", apx, true, bcx - aw / 2.0, bcy + 0.36 * apx, accent, alpha);
-        self.text(pix, hint, px, false, x0 + 2.0 * r + gap, base, fg, alpha);
 
         // What went wrong, above the hint; shrunk rather than cut if it is long.
         if let Some(msg) = view.error.filter(|m| !m.is_empty()) {
@@ -139,6 +152,24 @@ impl Renderer {
                 mw = self.measure(msg, px, false);
             }
             self.text(pix, msg, px, false, (w - mw) / 2.0, base - 86.0 * s, LOW_BATTERY, 1.0);
+        }
+
+        fade_to_black(pix, view.fade);
+    }
+
+    /// `needed` dots centred on `centre`, the first `done` filled.
+    fn progress_dots(&mut self, pix: &mut Pixmap, done: u32, needed: u32, centre: (f32, f32), s: f32, cfg: &Config) {
+        let (r, gap) = (7.0 * s, 20.0 * s);
+        let total = needed as f32 * 2.0 * r + (needed - 1) as f32 * gap;
+        let x0 = centre.0 - total / 2.0 + r;
+        for i in 0..needed {
+            let Some(c) = PathBuilder::from_circle(x0 + i as f32 * (2.0 * r + gap), centre.1, r) else { continue };
+            if i < done {
+                pix.fill_path(&c, &paint(cfg.accent, 0.95), FillRule::Winding, Transform::identity(), None);
+            } else {
+                let stroke = Stroke { width: 2.0 * s, ..Stroke::default() };
+                pix.stroke_path(&c, &paint(cfg.foreground, 0.4), &stroke, Transform::identity(), None);
+            }
         }
     }
 
@@ -300,6 +331,21 @@ impl Renderer {
     }
 }
 
+/// Darkens every pixel towards black: `amount` 0.0 leaves the frame as it is, 1.0 makes it black.
+/// (The background is opaque, so scaling the colour channels is the whole job.)
+pub fn fade_to_black(pix: &mut Pixmap, amount: f32) {
+    let amount = amount.clamp(0.0, 1.0);
+    if amount <= 0.0 {
+        return;
+    }
+    let keep = ((1.0 - amount) * 256.0) as u32;
+    for px in pix.data_mut().chunks_exact_mut(4) {
+        for c in &mut px[..3] {
+            *c = ((u32::from(*c) * keep) >> 8) as u8;
+        }
+    }
+}
+
 fn paint(rgb: [u8; 3], alpha: f32) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(rgb[0], rgb[1], rgb[2], (alpha.clamp(0.0, 1.0) * 255.0) as u8);
@@ -322,4 +368,33 @@ fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
     pb.finish()
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    fn grey(v: u8) -> Pixmap {
+        let mut p = Pixmap::new(2, 2).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(v, v, v, 255));
+        p
+    }
+
+    #[test]
+    fn fade_is_identity_at_zero_black_at_one_and_in_between_otherwise() {
+        let mut p = grey(200);
+        fade_to_black(&mut p, 0.0);
+        assert_eq!(&p.data()[..4], &[200, 200, 200, 255]);
+        let mut p = grey(200);
+        fade_to_black(&mut p, 0.5);
+        let v = p.data()[0];
+        assert!((95..=105).contains(&v), "{v}");
+        assert_eq!(p.data()[3], 255, "alpha stays opaque");
+        let mut p = grey(200);
+        fade_to_black(&mut p, 1.0);
+        assert_eq!(&p.data()[..4], &[0, 0, 0, 255]);
+        let mut p = grey(200);
+        fade_to_black(&mut p, 7.0); // clamped
+        assert_eq!(p.data()[0], 0);
+    }
 }

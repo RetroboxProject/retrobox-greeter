@@ -61,6 +61,22 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "kind=$kind version=$version tag=$tag"
 
+  # The lock screen in a real X window and retrobox-lock against a fake logind: needs Xvfb, xdotool
+  # and a private D-Bus, and it is timing based, so it is its own job.
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xdotool dbus python3-dbus python3-gi
+      - name: Build
+        run: cargo build --locked
+      - name: Lock screen (Xvfb)
+        run: bash tests/lock-screen.sh
+      - name: retrobox-lock (private D-Bus)
+        run: bash tests/lock-daemon.sh
+
   build:
     needs: meta
     strategy:
@@ -120,7 +136,7 @@ jobs:
           test -f /etc/xdg/autostart/retrobox-lock.desktop
 
   release:
-    needs: [meta, smoke]
+    needs: [meta, smoke, integration]
     if: needs.meta.outputs.kind != 'none'
     runs-on: ubuntu-latest
     permissions:

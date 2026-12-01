@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 greeter-ui = { path = "../greeter-ui" }
 zbus = "5"
+x11rb = { version = "0.13", features = ["screensaver"] }

@@ -1,7 +1,9 @@
 //! What the status line shows, read from sysfs (no daemons, no D-Bus).
 
 use chrono::{Datelike, Local};
-use std::{fs, path::Path};
+use nix::time::{clock_gettime, ClockId};
+use nix::sys::time::TimeValLike;
+use std::{fs, path::Path, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Battery {
@@ -34,6 +36,18 @@ impl Status {
             net: net(Path::new("/sys/class/net")),
         }
     }
+}
+
+/// How far CLOCK_BOOTTIME and CLOCK_REALTIME are ahead of CLOCK_MONOTONIC (which stops while the
+/// machine sleeps), added: it grows with every suspend in which either of them goes on. Both,
+/// because the Switch's L4T kernel does not move CLOCK_BOOTTIME on a suspend (nx-debian's
+/// power-button found that out); the real-time clock is set from the RTC at the resume.
+/// Only its jumps mean anything: a step of the clock is a false alarm at worst.
+pub fn suspended_total() -> Duration {
+    let nanos = |c| clock_gettime(c).map(|t| t.num_nanoseconds()).unwrap_or(0);
+    let mono = nanos(ClockId::CLOCK_MONOTONIC);
+    let gap = (nanos(ClockId::CLOCK_BOOTTIME) - mono) + (nanos(ClockId::CLOCK_REALTIME) - mono);
+    Duration::from_nanos(gap.max(0) as u64)
 }
 
 fn read_trim(p: &Path) -> Option<String> {
@@ -127,6 +141,16 @@ pub fn hint_text(lang: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspended_total_does_not_jump_without_a_suspend() {
+        // three clocks read one after another differ by nanoseconds, not by a resume's seconds
+        let a = suspended_total();
+        let b = suspended_total();
+        let d = if b > a { b - a } else { a - b };
+        assert!(d < Duration::from_millis(100), "{d:?}");
+        assert!(a > Duration::ZERO, "the real-time clock is ahead of the monotonic one");
+    }
 
     #[test]
     fn dates() {

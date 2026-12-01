@@ -1,0 +1,15 @@
+#!/bin/sh
+# The greeter runs as `lightdm`: it reads the gamepads (group input) and turns the backlight off
+# (group video, which nx-debian's udev rule lets write bl_power). Groups apply to the next
+# greeter that starts, and LightDM starts a new one for every lock.
+set -e
+
+if [ "$1" = configure ] && getent passwd lightdm > /dev/null 2>&1; then
+    for g in input video; do
+        getent group "$g" > /dev/null 2>&1 || continue
+        id -nG lightdm | tr ' ' '\n' | grep -qx "$g" && continue
+        adduser --quiet lightdm "$g" > /dev/null 2>&1 || usermod --append --groups "$g" lightdm || true
+    done
+fi
+
+exit 0

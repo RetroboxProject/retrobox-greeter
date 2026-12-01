@@ -2,8 +2,15 @@
 //! thing is an override-redirect window over the whole screen (`--fullscreen`);
 //! without it, a normal window of the given size, to try it under Xephyr or a WM.
 
-use crate::input::Pads;
-use greeter_ui::{Config, Renderer, Status, View};
+use crate::{
+    keys::{Keys, RawKey},
+    screen::Screen,
+};
+use greeter_ui::{
+    lock::{Effect, Fade, Input, LockUi},
+    pads::{is_confirm, Pads},
+    suspended_total, Config, Renderer, Status, View,
+};
 use std::{
     error::Error,
     time::{Duration, Instant},
@@ -11,11 +18,13 @@ use std::{
 use tiny_skia::Pixmap;
 use x11rb::{
     connection::{Connection, RequestConnection},
+    protocol::dpms::{ConnectionExt as _, DPMSMode},
     protocol::xproto::{
-        AtomEnum, ConnectionExt, CreateGCAux, CreateWindowAux, EventMask, ImageFormat,
-        ImageOrder, PropMode, WindowClass,
+        AtomEnum, ConnectionExt, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder,
+        KeyButMask, PropMode, WindowClass,
     },
     protocol::Event,
+    rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
     COPY_DEPTH_FROM_PARENT,
 };
@@ -63,8 +72,6 @@ pub fn run(
     on_confirm: &mut dyn FnMut() -> Confirm,
 ) -> Res<bool> {
     let fullscreen = opts.fullscreen;
-    let mut error = opts.error;
-    let mut quiet_until: Option<Instant> = None;
     let (conn, screen_num) = x11rb::connect(None)?;
     let setup = conn.setup();
     let screen = &setup.roots[screen_num];
@@ -87,7 +94,15 @@ pub fn run(
     let win = conn.generate_id()?;
     let mut aux = CreateWindowAux::new()
         .background_pixel(screen.black_pixel)
-        .event_mask(EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::STRUCTURE_NOTIFY);
+        .event_mask(
+            EventMask::EXPOSURE
+                | EventMask::KEY_PRESS
+                | EventMask::KEY_RELEASE
+                | EventMask::BUTTON_PRESS
+                | EventMask::BUTTON_RELEASE
+                | EventMask::POINTER_MOTION
+                | EventMask::STRUCTURE_NOTIFY,
+        );
     if fullscreen {
         aux = aux.override_redirect(1);
     }
@@ -120,26 +135,106 @@ pub fn run(
     conn.flush()?;
 
     let max_bytes = conn.maximum_request_bytes().saturating_sub(64);
-    let mut pix = Pixmap::new(w, h).ok_or("bad size")?;
-    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let pix = Pixmap::new(w, h).ok_or("bad size")?;
+    let buf = vec![0u8; (w * h * 4) as usize];
+    let win = Win { id: win, gc, depth: screen.root_depth, max_bytes, delete };
+
+    // Whatever happens, the console is not left dark.
+    let mut dark = Dark { screen: Screen::new(), dpms: false };
+    dark.screen.force_on(); // an earlier greeter may have died with it off
+    greeter_ui::term::install();
+    let result = event_loop(&conn, &win, cfg, renderer, opts, on_confirm, &mut dark, pix, buf);
+    dark.wake(&conn);
+    result
+}
+
+struct Win {
+    id: u32,
+    gc: u32,
+    depth: u8,
+    max_bytes: usize,
+    delete: u32,
+}
+
+/// The screen turned off by the greeter: by the backlight if it can, else by DPMS.
+struct Dark {
+    screen: Screen,
+    dpms: bool,
+}
+
+impl Dark {
+    fn blank(&mut self, conn: &RustConnection) {
+        if !self.screen.off() {
+            self.dpms = set_dpms(conn, true);
+        }
+    }
+
+    fn wake(&mut self, conn: &RustConnection) {
+        self.screen.on();
+        if self.dpms {
+            set_dpms(conn, false);
+            self.dpms = false;
+        }
+    }
+}
+
+/// X's DPMS. The Switch's X driver ignores it, which is why the backlight comes first.
+fn set_dpms(conn: &RustConnection, off: bool) -> bool {
+    let level = if off { DPMSMode::OFF } else { DPMSMode::ON };
+    let go = || -> Result<(), Box<dyn Error>> {
+        conn.dpms_enable()?.check()?;
+        conn.dpms_force_level(level)?.check()?;
+        Ok(())
+    };
+    go().is_ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn event_loop(
+    conn: &RustConnection,
+    win: &Win,
+    cfg: &Config,
+    renderer: &mut Renderer,
+    opts: Opts,
+    on_confirm: &mut dyn FnMut() -> Confirm,
+    dark: &mut Dark,
+    mut pix: Pixmap,
+    mut buf: Vec<u8>,
+) -> Res<bool> {
+    let mut error = opts.error;
+    let mut quiet_until: Option<Instant> = None;
     let start = Instant::now();
-    let mut pads = Pads::new(cfg.swap_ab);
+    let mut pads = Pads::new(opts.locked);
+    let mut keys = Keys::default();
     let mut status = Status::read(&cfg.clock_format, &cfg.language());
     let mut last_status = Instant::now();
-    let (mut cur_w, mut cur_h) = (w, h);
+    let (mut cur_w, mut cur_h) = (pix.width(), pix.height());
+    // The lock screen's rules, and the fade of the login one (the lock screen's is inside it).
+    let mut lock = opts.locked.then(|| LockUi::new(cfg, cur_w, cur_h, start));
+    let mut login_fade = Fade::new(cfg.fade_ms);
+    let mut slept = suspended_total();
 
     loop {
-        let mut confirm = false;
+        if greeter_ui::term::requested() {
+            return Ok(false); // stopped by LightDM or by hand: leave by the normal way out
+        }
+        let now = Instant::now();
+        let mut raw_keys: Vec<RawKey> = Vec::new();
+        let mut inputs: Vec<Input> = Vec::new();
 
-        // Events first.
         while let Some(ev) = conn.poll_for_event()? {
             match ev {
-                Event::KeyPress(k) => match k.detail {
-                    KEY_ENTER | KEY_KP_ENTER | KEY_SPACE => confirm = true,
-                    KEY_ESC if opts.closable => return Ok(false),
-                    _ => {}
-                },
-                Event::ClientMessage(m) if opts.closable && m.data.as_data32()[0] == delete => return Ok(false),
+                Event::KeyPress(k) => raw_keys.push(RawKey { press: true, code: k.detail, time: k.time }),
+                Event::KeyRelease(k) => raw_keys.push(RawKey { press: false, code: k.detail, time: k.time }),
+                Event::ButtonPress(b) if b.detail == 1 => inputs.push(Input::PointerDown(i32::from(b.event_x), i32::from(b.event_y))),
+                Event::ButtonPress(_) => inputs.push(Input::Activity), // wheel, other buttons
+                Event::ButtonRelease(b) if b.detail == 1 => inputs.push(Input::PointerUp),
+                Event::MotionNotify(m) => inputs.push(if m.state.contains(KeyButMask::BUTTON1) {
+                    Input::PointerMove(i32::from(m.event_x), i32::from(m.event_y))
+                } else {
+                    Input::Activity
+                }),
+                Event::ClientMessage(m) if opts.closable && m.data.as_data32()[0] == win.delete => return Ok(false),
                 Event::ConfigureNotify(c) => {
                     let (nw, nh) = (u32::from(c.width), u32::from(c.height));
                     if (nw, nh) != (cur_w, cur_h) && nw > 0 && nh > 0 {
@@ -152,25 +247,82 @@ pub fn run(
             }
         }
 
-        if pads.poll() {
-            confirm = true;
+        // Keyboard: new presses only, never a held key's repeat.
+        let mut login_confirm = false;
+        for code in keys.presses(&raw_keys) {
+            if code == KEY_ESC && opts.closable {
+                return Ok(false);
+            }
+            if lock.is_some() {
+                inputs.push(Input::Press(u32::from(code)));
+            } else if matches!(code, KEY_ENTER | KEY_KP_ENTER | KEY_SPACE) {
+                login_confirm = true;
+            }
         }
 
-        if confirm {
-            if quiet_until.map_or(true, |t| Instant::now() >= t) {
-                match on_confirm() {
-                    Confirm::Done => return Ok(true),
-                    Confirm::Abort(msg) => return Err(msg.into()),
-                    Confirm::Retry(msg) => {
-                        error = Some(msg);
-                        quiet_until = Some(Instant::now() + RETRY_PAUSE);
-                        // Whatever was pressed while the daemon was busy is not a new try.
-                        let _ = pads.poll();
-                        status = Status::read(&cfg.clock_format, &cfg.language());
-                        last_status = Instant::now();
-                    }
+        // Pads, which are not input to X at all.
+        let polled = pads.poll();
+        if lock.is_some() {
+            // The pad's button codes are offset so they cannot be taken for a keyboard's.
+            inputs.extend(polled.presses.iter().map(|&c| Input::Press(0x1_0000 + u32::from(c))));
+            if polled.active && polled.presses.is_empty() {
+                inputs.push(Input::Activity);
+            }
+        } else if polled.presses.iter().any(|&c| is_confirm(c, cfg.swap_ab)) {
+            login_confirm = true;
+        }
+
+        // The state of the lock screen: wake, blank, resume, unlock.
+        let confirm_now;
+        if let Some(ui) = lock.as_mut() {
+            for inp in inputs {
+                if ui.input(inp, now) == Some(Effect::Wake) {
+                    dark.wake(conn);
                 }
             }
+            // A jump of the clocks ahead of CLOCK_MONOTONIC is a resume. `slept` follows them down as
+            // well as up, so a step of the real-time clock backwards does not hide the next resume.
+            let gap = suspended_total();
+            let resumed = gap > slept + Duration::from_secs(1);
+            slept = gap;
+            if resumed {
+                ui.resumed(now);
+                dark.wake(conn);
+            }
+            if ui.tick(now) == Some(Effect::Blank) {
+                dark.blank(conn);
+            }
+            confirm_now = ui.fade.done(now);
+        } else {
+            if login_confirm && !login_fade.running() && quiet_until.map_or(true, |t| now >= t) {
+                login_fade.start(now);
+            }
+            confirm_now = login_fade.done(now);
+        }
+
+        if confirm_now {
+            match on_confirm() {
+                Confirm::Done => return Ok(true),
+                Confirm::Abort(msg) => return Err(msg.into()),
+                Confirm::Retry(msg) => {
+                    error = Some(msg);
+                    quiet_until = Some(Instant::now() + RETRY_PAUSE);
+                    login_fade.cancel();
+                    if let Some(ui) = lock.as_mut() {
+                        ui.refused(Instant::now());
+                    }
+                    // Whatever was pressed while the daemon was busy is not a new try.
+                    let _ = pads.poll();
+                    status = Status::read(&cfg.clock_format, &cfg.language());
+                    last_status = Instant::now();
+                }
+            }
+        }
+
+        // Screen off: nothing to draw, and no need to wake up 30 times a second.
+        if lock.as_ref().is_some_and(|ui| !ui.awake()) {
+            std::thread::sleep(Duration::from_millis(60));
+            continue;
         }
 
         // Status (clock, battery, network) once a second.
@@ -180,7 +332,11 @@ pub fn run(
         }
 
         let t = start.elapsed().as_secs_f32();
-        let view = View { locked: opts.locked, error: error.as_deref() };
+        let (progress, fade) = match lock.as_ref() {
+            Some(ui) => (ui.progress(now), ui.fade.amount(now)),
+            None => ((0, 0), login_fade.amount(now)),
+        };
+        let view = View { locked: opts.locked, error: error.as_deref(), progress, fade };
         renderer.render_into(&mut pix, cfg, &status, view, t);
         // tiny-skia is RGBA, the server wants BGRX.
         for (d, s) in buf.chunks_exact_mut(4).zip(pix.data().chunks_exact(4)) {
@@ -189,7 +345,7 @@ pub fn run(
             d[2] = s[0];
             d[3] = 0;
         }
-        put(&conn, win, gc, screen.root_depth, cur_w, cur_h, &buf, max_bytes)?;
+        put(conn, win.id, win.gc, win.depth, cur_w, cur_h, &buf, win.max_bytes)?;
         conn.flush()?;
         std::thread::sleep(Duration::from_millis(33));
     }
