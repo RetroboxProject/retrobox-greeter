@@ -1,10 +1,10 @@
 # retrobox-greeter
 
-A press-A-to-continue greeter, lock screen and power manager in the style of the Switch's lock screen
+A no-password greeter, lock screen and power manager in the style of the Switch's lock screen
 and of [retrobox-overlay](https://github.com/RetroboxProject/retrobox-overlay): a plain background,
 the time, the battery and the network. No password. Three programs:
 
-- **`retrobox-greeter`** as LightDM's greeter: "Press A to continue" logs in, and with LightDM's
+- **`retrobox-greeter`** as LightDM's greeter: the same button three times (or a swipe) logs in, and with LightDM's
   `lock-screen` hint it is the lock screen of the sessions LightDM started (X11 or Wayland), on its own VT.
 - **`retrobox-greeter --session`**: the lock screen of a running session, drawn in the session itself
   (a layer-shell surface under Wayland, an override-redirect window that takes the keyboard and the
@@ -41,8 +41,7 @@ cargo run -p retrobox-power-manager -- --status                       # what the
 Under Wayland (labwc) `--demo` runs through XWayland. For `--fullscreen`, use Xephyr so it
 covers only the nested server: `Xephyr :2 -screen 1280x720 & DISPLAY=:2 cargo run -p retrobox-greeter -- --demo --fullscreen`.
 
-Gamepad: A is the east button (`BTN_EAST`, Nintendo layout) and Start always confirms; `swap_ab = yes`
-in `greeter.ini` uses the south button instead. The greeter reads `/dev/input/event*` itself, so the
+Gamepad: any button counts, as on the keyboard (`swap_ab` is gone: no button is special). The greeter reads `/dev/input/event*` itself, so the
 user it runs as (`lightdm`) must be in the `input` group; without access it still works from the
 keyboard. It prints `input: gamepad found: ...` to stderr, which is the quickest way to check it.
 
@@ -115,9 +114,14 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
 - `retrobox-power-manager --now` puts the lock screen up at once; `--status` prints what it sees every second
   (input, inhibitors, lock), and changes nothing.
 
-## The lock screen
+## The login and the lock screen
 
-LightDM's (the greeter with the `lock-screen` hint) and the in-session one look and work the same. Both
+They follow the same rules (`greeter_ui::driver`, shared by the X11 window and the Wayland surfaces): the
+run of presses or the swipe, the screen off, the fade, the grabbed pads, X's screen saver. Only what is drawn
+differs: the login screen says how to go on ("Press the same button three times", from `unlock_presses`;
+`hint` replaces it), the lock screen shows a padlock and "Locked" and does not say.
+
+LightDM's lock screen (the greeter with the `lock-screen` hint) and the in-session one look and work the same. Both
 hold the lock file below while they are up; LightDM's takes it once its first frame is on screen.
 
 `retrobox-greeter --session`, started by the power manager. It holds `$XDG_RUNTIME_DIR/retrobox/lockscreen.lock`
@@ -127,7 +131,7 @@ and exits with 0 when unlocked or stopped (SIGTERM). Under Wayland it is a layer
 layer of every output, with the keyboard to itself; a layer surface rather than ext-session-lock, because with
 no password a lock screen that crashes must take the lock with it.
 
-It shows the time and the status, and **does not say how to unlock**:
+What both do:
 
 - **Unlock:** the same button, three times in a row (a gamepad's or the keyboard's: Switch-style), each
   within `unlock_window` seconds of the last; another button, or too long a pause, starts the count again;
@@ -135,7 +139,7 @@ It shows the time and the status, and **does not say how to unlock**:
 - **Or a swipe** of a finger or the mouse: a circle with a padlock appears where it went down and a ring fills
   as it goes; past `swipe_distance` percent of the screen's longer side the padlock opens, and letting go there
   unlocks. Coming back under it closes the padlock again, and letting go then does nothing.
-  `--png --locked --swipe X0,Y0,X1,Y1` draws it.
+  `--png [--locked] --swipe X0,Y0,X1,Y1` draws it.
 - **Fade:** it fades to black (`fade_ms`) before handing the screen back.
 - **Screen off:** `lock_screen_off` seconds after the last input it turns the screen off (the backlight, else
   X's DPMS or `wlopm`). The first input after that only turns it on. A resume turns it on too. It never leaves
@@ -147,7 +151,6 @@ It shows the time and the status, and **does not say how to unlock**:
   are in use, X's idle time starts again.
 - **Pads are grabbed while it is up** (EVIOCGRAB): what is pressed on the lock screen does not reach
   EmulationStation, the game or retrobox-inputd, which read the pads themselves.
-- The **login** screen is unchanged: "Press A to continue", one press.
 
 ## Packages and releases
 

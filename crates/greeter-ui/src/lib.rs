@@ -5,6 +5,7 @@
 pub mod activity;
 pub mod backlight;
 pub mod config;
+pub mod driver;
 pub mod gesture;
 pub mod lock;
 pub mod pads;

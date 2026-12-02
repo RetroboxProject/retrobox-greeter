@@ -106,7 +106,7 @@ fn main() -> ExitCode {
             st.battery = Some(Battery { percent: 87, charging: false });
             st.net = Net::Wifi;
         }
-        let swipe = args.swipe.filter(|_| args.locked).and_then(|[x0, y0, x1, y1]| {
+        let swipe = args.swipe.and_then(|[x0, y0, x1, y1]| {
             let mut g = Swipe::for_screen(args.size.0, args.size.1, cfg.swipe_distance);
             g.down(x0, y0);
             g.motion(x1, y1);

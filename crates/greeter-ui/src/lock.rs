@@ -75,6 +75,9 @@ impl Fade {
 pub struct LockUi {
     counter: PressCounter,
     swipe: Swipe,
+    /// `swipe_distance`, and the screen it was measured on.
+    swipe_percent: u32,
+    size: (u32, u32),
     awake: bool,
     last_input: Instant,
     screen_off_after: Option<Duration>,
@@ -87,6 +90,8 @@ impl LockUi {
         Self {
             counter: PressCounter::new(cfg.unlock_presses, Duration::from_secs_f32(cfg.unlock_window)),
             swipe: Swipe::for_screen(w, h, cfg.swipe_distance),
+            swipe_percent: cfg.swipe_distance,
+            size: (w, h),
             awake: true,
             last_input: now,
             screen_off_after: (cfg.lock_screen_off > 0).then(|| Duration::from_secs(u64::from(cfg.lock_screen_off))),
@@ -96,6 +101,15 @@ impl LockUi {
 
     pub fn awake(&self) -> bool {
         self.awake
+    }
+
+    /// The screen changed size (or it is known only now, as under Wayland): a swipe is measured
+    /// against the new one. A drag in progress is dropped.
+    pub fn set_size(&mut self, w: u32, h: u32) {
+        if (w, h) != self.size && w > 0 && h > 0 {
+            self.size = (w, h);
+            self.swipe = Swipe::for_screen(w, h, self.swipe_percent);
+        }
     }
 
     /// The drag in progress, for the circle and the padlock.

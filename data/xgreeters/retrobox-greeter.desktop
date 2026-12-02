@@ -1,4 +1,4 @@
 [Desktop Entry]
 Name=Retrobox Greeter
-Comment=Press A to continue
+Comment=Press the same button three times to continue
 Exec=retrobox-greeter

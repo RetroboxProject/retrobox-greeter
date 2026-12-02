@@ -5,9 +5,9 @@
 use crate::keys::{Keys, RawKey};
 use greeter_ui::{
     backlight::Backlight,
-    lock::{Effect, Fade, Input, LockUi},
-    pads::{is_confirm, Pads},
-    suspended_total, Config, Renderer, Status, View,
+    driver::Driver,
+    lock::Input,
+    Config, Renderer,
 };
 use std::{
     error::Error,
@@ -29,9 +29,6 @@ use x11rb::{
 
 // evdev keycodes + 8, which is what every Xorg setup reports.
 const KEY_ESC: u8 = 9;
-const KEY_ENTER: u8 = 36;
-const KEY_SPACE: u8 = 65;
-const KEY_KP_ENTER: u8 = 104;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -62,10 +59,6 @@ pub struct Opts {
     /// and stays above everything, and `ready` is printed once the first frame is on screen.
     pub session: bool,
 }
-
-/// Ignore further confirms for this long after a failed try, so a held or mashed A does not
-/// ask the daemon again and again.
-const RETRY_PAUSE: Duration = Duration::from_millis(700);
 
 /// Runs until `on_confirm` says `Done` (`Ok(true)`), or the window is closed (`Ok(false)`).
 pub fn run(
@@ -263,18 +256,11 @@ fn event_loop(
     mut pix: Pixmap,
     mut buf: Vec<u8>,
 ) -> Res<bool> {
-    let mut error = opts.error;
-    let mut quiet_until: Option<Instant> = None;
     let start = Instant::now();
-    let mut pads = Pads::new(opts.locked);
     let mut keys = Keys::default();
-    let mut status = Status::read(&cfg.clock_format, &cfg.language());
-    let mut last_status = Instant::now();
     let (mut cur_w, mut cur_h) = (pix.width(), pix.height());
-    // The lock screen's rules, and the fade of the login one (the lock screen's is inside it).
-    let mut lock = opts.locked.then(|| LockUi::new(cfg, cur_w, cur_h, start));
-    let mut login_fade = Fade::new(cfg.fade_ms);
-    let mut slept = suspended_total();
+    // The login and the lock screen's rules, the pads and the status: shared with Wayland's.
+    let mut driver = Driver::new(cfg, opts.locked, opts.error, (cur_w, cur_h), start);
     // In-session lock: the rest of the session stays behind and nothing of it may be reached.
     // Whether the keyboard and the pointer are ours yet (a window manager's menu
     // may hold them for a moment), whether `ready` was said, when the window was last raised.
@@ -316,6 +302,7 @@ fn event_loop(
                         pix = Pixmap::new(nw, nh).ok_or("bad size")?;
                         buf = vec![0u8; (nw * nh * 4) as usize];
                         (cur_w, cur_h) = (nw, nh);
+                        driver.set_size(nw, nh);
                     }
                 }
                 _ => {}
@@ -334,102 +321,41 @@ fn event_loop(
         }
 
         // Keyboard: new presses only, never a held key's repeat.
-        let mut login_confirm = false;
         for code in keys.presses(&raw_keys) {
             if code == KEY_ESC && opts.closable {
                 return Ok(false);
             }
-            if lock.is_some() {
-                inputs.push(Input::Press(u32::from(code)));
-            } else if matches!(code, KEY_ENTER | KEY_KP_ENTER | KEY_SPACE) {
-                login_confirm = true;
-            }
+            inputs.push(Input::Press(u32::from(code)));
         }
 
-        // Pads, which are not input to X at all.
-        let polled = pads.poll();
-        if (polled.active || !polled.presses.is_empty()) && last_x_reset.elapsed() >= Duration::from_secs(1) {
+        let step = driver.step(cfg, inputs, now);
+        if step.pads_used && last_x_reset.elapsed() >= Duration::from_secs(1) {
             // To X they are no input: its screen saver would black the screen out under a player
             // and, once on, stay on whatever the pad did. Each use counts as input to X.
             let _ = conn.force_screen_saver(ScreenSaver::RESET);
             last_x_reset = Instant::now();
         }
-        if lock.is_some() {
-            // The pad's button codes are offset so they cannot be taken for a keyboard's.
-            inputs.extend(polled.presses.iter().map(|&c| Input::Press(0x1_0000 + u32::from(c))));
-            if polled.active && polled.presses.is_empty() {
-                inputs.push(Input::Activity);
-            }
-        } else if polled.presses.iter().any(|&c| is_confirm(c, cfg.swap_ab)) {
-            login_confirm = true;
+        if step.wake {
+            dark.wake(conn);
         }
-
-        // The state of the lock screen: wake, blank, resume, unlock.
-        let confirm_now;
-        if let Some(ui) = lock.as_mut() {
-            for inp in inputs {
-                if ui.input(inp, now) == Some(Effect::Wake) {
-                    dark.wake(conn);
-                }
-            }
-            // A jump of the clocks ahead of CLOCK_MONOTONIC is a resume. `slept` follows them down as
-            // well as up, so a step of the real-time clock backwards does not hide the next resume.
-            let gap = suspended_total();
-            let resumed = gap > slept + Duration::from_secs(1);
-            slept = gap;
-            if resumed {
-                ui.resumed(now);
-                dark.wake(conn);
-            }
-            if ui.tick(now) == Some(Effect::Blank) {
-                dark.blank(conn);
-            }
-            confirm_now = ui.fade.done(now);
-        } else {
-            if login_confirm && !login_fade.running() && quiet_until.map_or(true, |t| now >= t) {
-                login_fade.start(now);
-            }
-            confirm_now = login_fade.done(now);
+        if step.blank {
+            dark.blank(conn);
         }
-
-        if confirm_now {
+        if step.done {
             match on_confirm() {
                 Confirm::Done => return Ok(true),
                 Confirm::Abort(msg) => return Err(msg.into()),
-                Confirm::Retry(msg) => {
-                    error = Some(msg);
-                    quiet_until = Some(Instant::now() + RETRY_PAUSE);
-                    login_fade.cancel();
-                    if let Some(ui) = lock.as_mut() {
-                        ui.refused(Instant::now());
-                    }
-                    // Whatever was pressed while the daemon was busy is not a new try.
-                    let _ = pads.poll();
-                    status = Status::read(&cfg.clock_format, &cfg.language());
-                    last_status = Instant::now();
-                }
+                Confirm::Retry(msg) => driver.refused(cfg, msg, Instant::now()),
             }
         }
 
         // Screen off: nothing to draw, and no need to wake up 30 times a second.
-        if lock.as_ref().is_some_and(|ui| !ui.awake()) {
+        if !driver.awake() {
             std::thread::sleep(Duration::from_millis(60));
             continue;
         }
 
-        // Status (clock, battery, network) once a second.
-        if last_status.elapsed() >= Duration::from_secs(1) {
-            status = Status::read(&cfg.clock_format, &cfg.language());
-            last_status = Instant::now();
-        }
-
-        let t = start.elapsed().as_secs_f32();
-        let (progress, fade, swipe) = match lock.as_ref() {
-            Some(ui) => (ui.progress(now), ui.fade.amount(now), ui.swipe()),
-            None => ((0, 0), login_fade.amount(now), None),
-        };
-        let view = View { locked: opts.locked, error: error.as_deref(), progress, fade, swipe };
-        renderer.render_into(&mut pix, cfg, &status, view, t);
+        renderer.render_into(&mut pix, cfg, driver.status(), driver.view(now), driver.seconds(now));
         // tiny-skia is RGBA, the server wants BGRX.
         for (d, s) in buf.chunks_exact_mut(4).zip(pix.data().chunks_exact(4)) {
             d[0] = s[2];

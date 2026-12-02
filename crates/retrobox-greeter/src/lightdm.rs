@@ -81,29 +81,29 @@ impl Error {
         match self {
             Error::SessionFailed if !session.is_empty() && !session_found => {
                 if es {
-                    format!("No existe la sesión «{session}». Pulsa A para reintentar")
+                    format!("No existe la sesión «{session}». Inténtalo de nuevo")
                 } else {
-                    format!("Session \"{session}\" not found. Press A to retry")
+                    format!("Session \"{session}\" not found. Try again")
                 }
             }
             Error::SessionFailed if !session.is_empty() => {
                 if es {
-                    format!("No se pudo iniciar la sesión «{session}». Pulsa A para reintentar")
+                    format!("No se pudo iniciar la sesión «{session}». Inténtalo de nuevo")
                 } else {
-                    format!("Could not start session \"{session}\". Press A to retry")
+                    format!("Could not start session \"{session}\". Try again")
                 }
             }
             Error::SessionFailed => {
-                if es { "No se pudo iniciar la sesión. Pulsa A para reintentar".into() }
-                else { "Could not start the session. Press A to retry".into() }
+                if es { "No se pudo iniciar la sesión. Inténtalo de nuevo".into() }
+                else { "Could not start the session. Try again".into() }
             }
             Error::NeedsPassword => {
                 if es { "PAM pide contraseña: falta pam-service=retrobox-greeter".into() }
                 else { "PAM asks for a password: pam-service=retrobox-greeter is missing".into() }
             }
             Error::Denied(_) => {
-                if es { "No se pudo entrar con esta cuenta. Pulsa A para reintentar".into() }
-                else { "This account could not be logged in. Press A to retry".into() }
+                if es { "No se pudo entrar con esta cuenta. Inténtalo de nuevo".into() }
+                else { "This account could not be logged in. Try again".into() }
             }
             _ => self.to_string(),
         }

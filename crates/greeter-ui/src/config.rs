@@ -18,10 +18,8 @@ pub struct Config {
     pub clock_format: String,
     /// `es`, `en`; empty = from `LC_ALL`/`LANG`.
     pub lang: String,
-    /// Replaces the translated "Press A to continue" line.
+    /// Login screen: replaces the translated "Press the same button three times" line.
     pub hint: String,
-    /// Gamepad: confirm with the south button instead of the east one (A on a Nintendo layout).
-    pub swap_ab: bool,
     /// LightDM: account to log in; empty = the daemon's `select-user`/`autologin-user` hint, else the first human account.
     pub user: String,
     /// LightDM: session to start. Defaults to `retrobox-openbox`; set it empty to use the daemon's
@@ -70,7 +68,6 @@ impl Default for Config {
             clock_format: "%H:%M".into(),
             lang: String::new(),
             hint: String::new(),
-            swap_ab: false,
             user: String::new(),
             session: DEFAULT_SESSION.into(),
             lock_on_suspend: true,
@@ -117,7 +114,6 @@ impl Config {
                 "clock_format" if !v.is_empty() => self.clock_format = v.into(),
                 "lang" => self.lang = v.into(),
                 "hint" => self.hint = v.into(),
-                "swap_ab" => set_bool(&mut self.swap_ab, v),
                 "user" => self.user = v.into(),
                 "session" => self.session = v.into(),
                 "lock_on_suspend" => set_bool(&mut self.lock_on_suspend, v),
@@ -200,10 +196,9 @@ mod tests {
     #[test]
     fn parses_keys_and_ignores_junk() {
         let mut c = Config::default();
-        c.apply("[greeter]\n# x\nbackground = #102030\nshow_date=off\nnope\nuser = pi\nsession=retrobox\nclock_format = %H:%M:%S\nswap_ab = yes\nforeground=zzz");
+        c.apply("[greeter]\n# x\nbackground = #102030\nshow_date=off\nnope\nuser = pi\nsession=retrobox\nclock_format = %H:%M:%S\nswap_ab = yes\nforeground=zzz"); // swap_ab: gone, ignored like any unknown key
         assert_eq!(c.background, [0x10, 0x20, 0x30]);
         assert!(!c.show_date);
-        assert!(c.swap_ab);
         assert_eq!((c.user.as_str(), c.session.as_str()), ("pi", "retrobox"));
         assert_eq!(c.clock_format, "%H:%M:%S");
         assert_eq!(c.foreground, Config::default().foreground);

@@ -80,9 +80,9 @@ Suggests: lightdm, wlopm
 Breaks: retrobox-session-openbox (<< 0.2~), retrobox-session-labwc (<< 0.2~)
 Description: Switch-style greeter, lock screen and power manager
  A plain screen with the time, battery and network status, confirmed with a
- gamepad or the keyboard, with no password. As a LightDM greeter it says
- "Press A to continue" and logs in; installing it does not switch LightDM
- over: see /usr/share/retrobox-greeter/examples.
+ gamepad, the keyboard or a swipe, with no password: the same button three
+ times, as on the Switch. As a LightDM greeter it logs in; installing it
+ does not switch LightDM over: see /usr/share/retrobox-greeter/examples.
  .
  retrobox-power-manager runs in the session (X11 or Wayland, with or without
  LightDM): it turns the screen off after a while without input, and puts the

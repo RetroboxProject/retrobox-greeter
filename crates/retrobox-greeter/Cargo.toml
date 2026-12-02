@@ -1,6 +1,6 @@
 [package]
 name = "retrobox-greeter"
-description = "Switch-style press-A-to-continue greeter for LightDM (X11)"
+description = "Switch-style no-password greeter for LightDM, and lock screen (X11, Wayland)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -84,7 +84,7 @@ impl Renderer {
     pub fn render_into(&mut self, pix: &mut Pixmap, cfg: &Config, st: &Status, view: View, t: f32) {
         let (w, h) = (pix.width() as f32, pix.height() as f32);
         let s = h / 720.0;
-        let (fg, accent, bg) = (cfg.foreground, cfg.accent, cfg.background);
+        let (fg, bg) = (cfg.foreground, cfg.background);
         pix.fill(tiny_skia::Color::from_rgba8(bg[0], bg[1], bg[2], 255));
 
         // Clock and date.
@@ -117,36 +117,24 @@ impl Renderer {
         }
 
         let base = h - 72.0 * s;
-        if view.locked {
-            // No hint: unlocking is not suggested. Just the progress of a run of presses.
-            let (done, needed) = view.progress;
-            if done > 0 && needed > 1 {
-                self.progress_dots(pix, done.min(needed), needed, (w / 2.0, clock_base + 128.0 * s), s, cfg);
-            }
-            if let Some(sw) = view.swipe {
-                swipe_feedback(pix, sw, s, cfg);
-            }
-        } else {
-            // "Press A" hint, bottom centre, pulsing slowly.
+        // The same rules at the login and the lock screen: the progress of a run of presses, and
+        // the circle of a swipe.
+        let (done, needed) = view.progress;
+        if done > 0 && needed > 1 {
+            self.progress_dots(pix, done.min(needed), needed, (w / 2.0, clock_base + 128.0 * s), s, cfg);
+        }
+        if let Some(sw) = view.swipe {
+            swipe_feedback(pix, sw, s, cfg);
+        }
+        if !view.locked {
+            // How to go on, bottom centre, pulsing slowly. (The lock screen does not say.)
             let pulse = 0.5 + 0.5 * (t * std::f32::consts::TAU / 2.4).sin();
             let alpha = 0.62 + 0.38 * pulse;
             let lang = cfg.language();
-            let hint = if cfg.hint.is_empty() { hint_text(&lang) } else { cfg.hint.as_str() };
+            let hint = if cfg.hint.is_empty() { hint_text(&lang, cfg.unlock_presses) } else { cfg.hint.clone() };
             let px = 30.0 * s;
-            let r = 23.0 * s;
-            let gap = 18.0 * s;
-            let tw = self.measure(hint, px, false);
-            let total = 2.0 * r + gap + tw;
-            let x0 = (w - total) / 2.0;
-            let (bcx, bcy) = (x0 + r, base - 10.0 * s);
-            if let Some(c) = PathBuilder::from_circle(bcx, bcy, r) {
-                let stroke = Stroke { width: 2.6 * s, ..Stroke::default() };
-                pix.stroke_path(&c, &paint(accent, alpha), &stroke, Transform::identity(), None);
-            }
-            let apx = 27.0 * s;
-            let aw = self.measure("A", apx, true);
-            self.text(pix, "A", apx, true, bcx - aw / 2.0, bcy + 0.36 * apx, accent, alpha);
-            self.text(pix, hint, px, false, x0 + 2.0 * r + gap, base, fg, alpha);
+            let tw = self.measure(&hint, px, false);
+            self.text(pix, &hint, px, false, (w - tw) / 2.0, base, fg, alpha);
         }
 
         // What went wrong, above the hint; shrunk rather than cut if it is long.

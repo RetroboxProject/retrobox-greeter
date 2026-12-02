@@ -51,12 +51,6 @@ pub struct Pads {
     readable: usize,
 }
 
-/// A on a Nintendo layout is the east button (`BTN_EAST`); `swap_ab` takes the south
-/// one instead (Xbox-style pads). Start always confirms.
-pub fn is_confirm(code: u16, swap_ab: bool) -> bool {
-    code == Key::BTN_START.code() || code == if swap_ab { Key::BTN_SOUTH.code() } else { Key::BTN_EAST.code() }
-}
-
 /// Is this axis value someone using the pad? The d-pad as a hat: any push. A stick: past half of
 /// its travel from the middle (a worn stick drifts and would never let the console go idle).
 pub fn abs_active(code: u16, value: i32, min: i32, max: i32) -> bool {
@@ -213,21 +207,6 @@ impl Pads {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nintendo_layout() {
-        assert!(is_confirm(Key::BTN_EAST.code(), false));
-        assert!(!is_confirm(Key::BTN_SOUTH.code(), false));
-        assert!(is_confirm(Key::BTN_START.code(), false));
-    }
-
-    #[test]
-    fn swapped_layout() {
-        assert!(is_confirm(Key::BTN_SOUTH.code(), true));
-        assert!(!is_confirm(Key::BTN_EAST.code(), true));
-        assert!(is_confirm(Key::BTN_START.code(), true));
-        assert!(!is_confirm(Key::BTN_NORTH.code(), true));
-    }
 
     #[test]
     fn the_dpad_hat_counts_on_any_push() {

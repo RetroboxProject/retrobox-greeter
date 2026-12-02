@@ -172,16 +172,19 @@ PRESET_DARK=1 start --locked
 check "a screen an earlier greeter left dark is lit at the start" test "$(power)" = 0
 stop
 
-# --- the login screen is not the lock screen
+# --- the login screen follows the lock screen's rules (only what is drawn differs)
 start
 key Return
-check "login: one Enter is enough" exited 3
+sleep 0.6
+check "login: one Enter is not enough" alive
+key Return; sleep 0.2; key Return
+check "login: the same key three times logs in" exited 3
 check "...printing unlock" grep -q '^unlock$' "${tmp}/out"
 
 start
-for _ in 1 2 3; do key Return; sleep 0.1; done
-exited 3 > /dev/null; ok_exit=$?
-check "login: Enter three times still just logs in" test "${ok_exit}" -eq 0
+xdotool mousemove 300 500 mousedown 1 mousemove 500 500 mousemove 750 500 mouseup 1
+check "login: so does a swipe let go past the threshold" exited 3
+check "...without the lock file (no lock screen is up)" not held
 
 echo
 echo "${passed} passed, ${failed} failed"

@@ -9,9 +9,9 @@
 use crate::x11::say_ready;
 use greeter_ui::{
     backlight::{wlopm, Backlight},
-    lock::{Effect, Input, LockUi},
-    pads::Pads,
-    suspended_total, Config, Renderer, Status, View,
+    driver::Driver,
+    lock::Input,
+    Config, Renderer, Status, View,
 };
 use nix::poll::{poll, PollFd, PollFlags};
 use smithay_client_toolkit::{
@@ -164,14 +164,9 @@ fn event_loop(
     light: &mut Backlight,
     dpms: &mut bool,
 ) -> Res<bool> {
-    let start = Instant::now();
-    let mut pads = Pads::new(true);
-    let mut status = Status::read(&cfg.clock_format, &cfg.language());
-    let mut last_status = Instant::now();
-    let mut ui: Option<LockUi> = None;
-    let mut slept = suspended_total();
+    // The lock screen's rules, the pads and the status: shared with the X11 window's.
+    let mut driver = Driver::new(cfg, true, None, st.main_size().unwrap_or((0, 0)), Instant::now());
     let mut ready = false;
-    let mut awake_before = true;
 
     loop {
         if greeter_ui::term::requested() {
@@ -180,67 +175,31 @@ fn event_loop(
         if st.outs.is_empty() {
             return Err("Wayland: the compositor closed the lock screen".into());
         }
-        let awake = ui.as_ref().is_none_or(LockUi::awake);
-        wait(conn, queue, st, if awake { FRAME } else { Duration::from_millis(60) })?;
+        wait(conn, queue, st, if driver.awake() { FRAME } else { Duration::from_millis(60) })?;
         let now = Instant::now();
+        if let Some((w, h)) = st.main_size() {
+            driver.set_size(w, h);
+        }
 
-        if ui.is_none() {
-            if let Some((w, h)) = st.main_size() {
-                ui = Some(LockUi::new(cfg, w, h, now));
-            }
-        }
-        let mut inputs: Vec<Input> = std::mem::take(&mut st.inputs);
-        let polled = pads.poll();
-        // The pad's button codes are offset so they cannot be taken for a keyboard's.
-        inputs.extend(polled.presses.iter().map(|&c| Input::Press(0x1_0000 + u32::from(c))));
-        if polled.active && polled.presses.is_empty() {
-            inputs.push(Input::Activity);
-        }
-        let Some(lock) = ui.as_mut() else { continue };
-
-        for inp in inputs {
-            if lock.input(inp, now) == Some(Effect::Wake) {
-                wake(light, dpms);
-            }
-        }
-        let gap = suspended_total();
-        if gap > slept + Duration::from_secs(1) {
-            lock.resumed(now);
+        let step = driver.step(cfg, std::mem::take(&mut st.inputs), now);
+        if step.wake {
             wake(light, dpms);
         }
-        slept = gap;
-        if lock.tick(now) == Some(Effect::Blank) && !light.off() {
+        if step.blank && !light.off() {
             *dpms = wlopm(false);
         }
-        if lock.fade.done(now) {
+        if step.done {
             crate::x11::say("unlock");
             return Ok(true);
         }
-        if !lock.awake() {
-            awake_before = false;
+        if !driver.awake() {
             continue;
         }
-        if !awake_before {
-            // Back from dark: what is on screen is stale.
-            awake_before = true;
-            last_status = Instant::now() - Duration::from_secs(2);
-        }
-        if last_status.elapsed() >= Duration::from_secs(1) {
-            status = Status::read(&cfg.clock_format, &cfg.language());
-            last_status = Instant::now();
-        }
 
-        let view = View {
-            locked: true,
-            error: None,
-            progress: lock.progress(now),
-            fade: lock.fade.amount(now),
-            swipe: lock.swipe(),
-        };
-        let t = start.elapsed().as_secs_f32();
+        let (view, t) = (driver.view(now), driver.seconds(now));
         let ask_frame = !st.shown;
         for out in &mut st.outs {
-            draw(out, &mut st.pool, qh, renderer, cfg, &status, view, t, ask_frame)?;
+            draw(out, &mut st.pool, qh, renderer, cfg, driver.status(), view, t, ask_frame)?;
         }
         if st.shown && !ready {
             say_ready();
