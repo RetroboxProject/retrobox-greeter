@@ -1,14 +1,20 @@
 #!/bin/sh
-# Run by retrobox-openbox-session (retrobox-system-settings) at every start, before Openbox, and
-# by labwc's autostart: retrobox-power-manager, which turns the screen off when idle and puts the
-# lock screen (retrobox-greeter --session) up before a suspend and when idle.
+# The greeter component's session step ([session] steps of component.ini), run at every start of
+# Retrobox's console sessions (retrobox-system-settings' retrobox-session-steps, under labwc and
+# Openbox) and of desktop sessions (/etc/xdg/autostart): retrobox-power-manager, which turns the
+# screen off when idle and puts the lock screen (retrobox-greeter --session) up before a suspend
+# and when idle. The one next to this step (the component's tarball: ../bin), else the PATH's.
 #
 # It runs in the session itself (it needs its display and its D-Bus session bus), so it is started
 # from here and not as a system service. (The Openbox session does not read /etc/xdg/autostart,
 # which is for desktop sessions.) One at a time: a session started again does not add a second one.
 set -eu
 
-command -v retrobox-power-manager > /dev/null 2>&1 || exit 0
+here="$(cd "$(dirname "$0")" && pwd -P)"
+manager="${here}/../bin/retrobox-power-manager"
+if [ ! -x "${manager}" ]; then
+    manager="$(command -v retrobox-power-manager 2> /dev/null)" || exit 0
+fi
 
 lock="${XDG_RUNTIME_DIR:-/tmp}/retrobox-power-manager.lock"
 logs="${XDG_STATE_HOME:-${HOME}/.local/state}/retrobox/logs"
@@ -17,7 +23,7 @@ log="${logs}/power-manager.log"
 
 if command -v flock > /dev/null 2>&1; then
     # the lock stays held by the program for as long as it runs
-    nohup flock -n "${lock}" retrobox-power-manager >> "${log}" 2>&1 &
+    nohup flock -n "${lock}" "${manager}" >> "${log}" 2>&1 &
 else
-    nohup retrobox-power-manager >> "${log}" 2>&1 &
+    nohup "${manager}" >> "${log}" 2>&1 &
 fi

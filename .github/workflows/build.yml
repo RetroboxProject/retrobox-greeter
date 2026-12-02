@@ -98,11 +98,15 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Package
-        run: packaging/deb/build-deb.sh --version "${{ needs.meta.outputs.version }}" --arch "${{ matrix.arch }}"
+        run: |
+          packaging/deb/build-deb.sh --version "${{ needs.meta.outputs.version }}" --arch "${{ matrix.arch }}"
+          packaging/build-tarball.sh --version "${{ needs.meta.outputs.version }}" --arch "${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.arch }}
-          path: dist/*.deb
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
           if-no-files-found: error
 
   smoke:
@@ -134,7 +138,8 @@ jobs:
           test -s /tmp/locked.png
           retrobox-power-manager --help
           test -f /etc/xdg/autostart/retrobox-power-manager.desktop
-          test -x /etc/retrobox/session.d/70-retrobox-power-manager
+          test -x /usr/share/retrobox/components/greeter/session.d/70-retrobox-power-manager
+          test -f /usr/share/retrobox/components/greeter/component.ini
 
   release:
     needs: [meta, smoke, integration]
@@ -155,7 +160,7 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Checksums
-        run: cd dist && sha256sum ./*.deb > SHA256SUMS
+        run: cd dist && sha256sum ./*.deb ./*.tar.gz > SHA256SUMS
       - name: Publish
         run: |
           set -euo pipefail

@@ -39,7 +39,14 @@ strip --strip-unneeded            "$STAGE/usr/bin/retrobox-greeter"
 install -Dm755 "$PM_BIN"          "$STAGE/usr/bin/retrobox-power-manager"
 strip --strip-unneeded            "$STAGE/usr/bin/retrobox-power-manager"
 install -Dm644 data/xdg-autostart/retrobox-power-manager.desktop "$STAGE/etc/xdg/autostart/retrobox-power-manager.desktop"
-install -Dm755 data/session.d/70-retrobox-power-manager "$STAGE/etc/retrobox/session.d/70-retrobox-power-manager"
+# the component: its manifest (for retrobox-core), its session step (for retrobox-system-settings'
+# sessions) and its repository (for retrobox-update)
+COMPONENT="$STAGE/usr/share/retrobox/components/greeter"
+install -d "$COMPONENT"
+sed -e "s/@VERSION@/${VERSION}/" -e "s/@ARCH@/${ARCH}/" component.ini > "$COMPONENT/component.ini"
+chmod 644 "$COMPONENT/component.ini"
+install -Dm755 data/session.d/70-retrobox-power-manager "$COMPONENT/session.d/70-retrobox-power-manager"
+install -Dm644 data/releases.d/60-retrobox-greeter.list "$STAGE/usr/share/retrobox/releases.d/60-retrobox-greeter.list"
 install -Dm644 data/systemd/retrobox-power-manager-logind.conf "$STAGE/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf"
 install -Dm644 data/greeter.ini   "$STAGE/etc/retrobox/greeter.ini"
 install -Dm644 data/pam/retrobox-greeter "$STAGE/etc/pam.d/retrobox-greeter"
@@ -57,7 +64,7 @@ for script in preinst postinst postrm; do
     chmod 755 "$STAGE/DEBIAN/${script}"
 done
 printf '%s\n' /etc/retrobox/greeter.ini /etc/pam.d/retrobox-greeter /etc/xdg/autostart/retrobox-power-manager.desktop \
-    /etc/retrobox/session.d/70-retrobox-power-manager /etc/systemd/logind.conf.d/50-retrobox-power-manager.conf > "$STAGE/DEBIAN/conffiles"
+    /etc/systemd/logind.conf.d/50-retrobox-power-manager.conf > "$STAGE/DEBIAN/conffiles"
 cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: retrobox-greeter
 Version: $VERSION
@@ -70,6 +77,7 @@ Installed-Size: $(du -sk "$STAGE" | cut -f1)
 Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, fonts-dejavu-core | fonts-noto-core | fonts-liberation
 Recommends: systemd
 Suggests: lightdm, wlopm
+Breaks: retrobox-session-openbox (<< 0.2~), retrobox-session-labwc (<< 0.2~)
 Description: Switch-style greeter, lock screen and power manager
  A plain screen with the time, battery and network status, confirmed with a
  gamepad or the keyboard, with no password. As a LightDM greeter it says
@@ -81,8 +89,9 @@ Description: Switch-style greeter, lock screen and power manager
  lock screen up in the session itself before a suspend (it covers the seconds
  the suspend takes, and the resume shows it) and when idle. Games and video
  players keep it from doing either, through logind or
- org.freedesktop.ScreenSaver. retrobox-openbox-session starts it
- (/etc/retrobox/session.d/70-retrobox-power-manager), and a desktop session
+ org.freedesktop.ScreenSaver. Retrobox's console sessions start it through
+ the component's session step
+ (/usr/share/retrobox/components/greeter/session.d), and a desktop session
  does through /etc/xdg/autostart.
 CONTROL
 

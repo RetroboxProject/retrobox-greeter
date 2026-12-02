@@ -1,8 +1,10 @@
 #!/bin/sh
-# retrobox-lock became retrobox-power-manager: its unchanged conffiles go away on upgrade.
+# retrobox-lock became retrobox-power-manager, and its session step moved from /etc/retrobox/session.d
+# to the component's folder (/usr/share/retrobox/components/greeter/session.d): the unchanged
+# conffiles go away on upgrade.
 set -e
 for f in /etc/xdg/autostart/retrobox-lock.desktop /etc/retrobox/session.d/70-retrobox-lock \
-    /etc/systemd/logind.conf.d/50-retrobox-lock.conf; do
+    /etc/systemd/logind.conf.d/50-retrobox-lock.conf /etc/retrobox/session.d/70-retrobox-power-manager; do
     dpkg-maintscript-helper rm_conffile "$f" @PRIOR@ retrobox-greeter -- "$@"
 done
 exit 0

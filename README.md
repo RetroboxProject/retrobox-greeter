@@ -22,6 +22,8 @@ protocol is tested against a fake daemon, not yet against a real LightDM.
 - `crates/retrobox-greeter`: the X11 window (`x11.rs`), the Wayland layer surface (`wayland.rs`) and the
   LightDM protocol (`lightdm.rs`).
 - `crates/retrobox-power-manager`: logind, idleness, the screen off, org.freedesktop.ScreenSaver.
+- `data/session.d`: the session step that starts the power manager; `data/releases.d`: the repository for
+  `retrobox-update`; `component.ini`: the component's manifest.
 
 ## Trying it (no LightDM, no Switch needed)
 
@@ -65,10 +67,12 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
 
 ## The power manager (`retrobox-power-manager`)
 
-It runs in the user's session, under X11 or Wayland, with or without LightDM.
-`retrobox-openbox-session` starts it through `/etc/retrobox/session.d/70-retrobox-power-manager`; under
-labwc, call that same script from the autostart; desktop sessions start it through
-`/etc/xdg/autostart/retrobox-power-manager.desktop`. One runs at a time; its log is
+It runs in the user's session, under X11 or Wayland, with or without LightDM. Retrobox's console
+sessions (retrobox-system-settings' labwc and Openbox sessions, 0.2 or later) start it through the
+component's session step, `session.d/70-retrobox-power-manager` (installed in
+`/usr/share/retrobox/components/greeter/session.d/`; a step of the same name in
+`/etc/retrobox/session.d/` replaces it, a link to `/dev/null` there turns it off); desktop sessions
+start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs the same step. One runs at a time; its log is
 `~/.local/state/retrobox/logs/power-manager.log`.
 
 - **Before a suspend** (`lock_on_suspend`): it holds a logind *delay* inhibitor on sleep. When the system
@@ -123,7 +127,18 @@ It shows the time and the status, and **does not say how to unlock**:
 ## Packages and releases
 
 `packaging/deb/build-deb.sh --version X` builds `dist/retrobox-greeter_X_<arch>.deb` from
-`target/release/retrobox-greeter` (run `cargo build --release --locked` first).
+`target/release/retrobox-greeter` (run `cargo build --release --locked` first), and
+`packaging/build-tarball.sh --version X` the component tarball `dist/retrobox-greeter-X-<arch>.tar.gz`.
+
+It is a Retrobox **component** ([`component.ini`](component.ini), format in retrobox-core's
+`components/README.md`): it provides the `lock-screen` and `power-manager` capabilities and the
+session step above. The package installs the manifest and the step in
+`/usr/share/retrobox/components/greeter/` and adds this repository to `retrobox-update`'s lists
+(`/usr/share/retrobox/releases.d/60-retrobox-greeter.list`). The tarball is that folder with the two
+programs in `bin/`, for a checkout of retrobox-core (`bin/retrobox --install-component
+retrobox-greeter-X-<arch>.tar.gz`): the lock screen and the power manager then run from there. The
+LightDM greeter, its PAM file and logind's drop-in need root and a fixed place, so they only come
+with the package.
 
 The `build` workflow builds `amd64` and `arm64` natively in a Debian 12 container, installs each
 package in Debian 12, Debian 13 and Ubuntu 24.04 containers and renders a frame there, then publishes:
