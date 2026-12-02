@@ -84,6 +84,19 @@ start
 check "the login screen does not take it" not held
 stop
 
+# --- X's own screen saver: a gamepad is no input to X, so on the greeter's own server it is off
+xs_timeout() { xset q | awk '/timeout:/ {print $2; exit}'; }
+if command -v xset > /dev/null 2>&1; then
+    xset s 600
+    start --locked
+    check "a greeter on someone else's X server leaves its screen saver alone" test "$(xs_timeout)" = 600
+    stop
+    RETROBOX_GREETER_OWN_SERVER=1 start --locked
+    check "on its own (LightDM's) X server it turns X's screen saver off" test "$(xs_timeout)" = 0
+    stop
+    xset s 600
+fi
+
 EXTRA="lock_screen_off = 0" start --locked
 key Return; sleep 0.2; key Return; sleep 0.6
 check "two presses are not enough" alive

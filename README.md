@@ -132,6 +132,11 @@ It shows the time and the status, and **does not say how to unlock**:
 - **Screen off:** `lock_screen_off` seconds after the last input it turns the screen off (the backlight, else
   X's DPMS or `wlopm`). The first input after that only turns it on. A resume turns it on too. It never leaves
   it dark: it lights it when it exits, when it is stopped and when it starts.
+- **X's own screen saver:** a gamepad is no input to X, so X's screen saver and DPMS timers (blanking after
+  10 minutes, by default) would black the screen out under a player and never end with the pad. On LightDM's X
+  server, which is the greeter's alone, it turns them off (it has `lock_screen_off`); on any X server, each use
+  of a pad counts as input to X. retrobox-power-manager does the same for the session's X server: while the pads
+  are in use, X's idle time starts again.
 - **Pads are grabbed while it is up** (EVIOCGRAB): what is pressed on the lock screen does not reach
   EmulationStation, the game or retrobox-inputd, which read the pads themselves.
 - The **login** screen is unchanged: "Press A to continue", one press.

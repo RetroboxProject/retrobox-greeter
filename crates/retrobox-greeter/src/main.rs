@@ -144,6 +144,8 @@ fn main() -> ExitCode {
         closable: daemon.is_none(),
         locked,
         error: args.error.clone(),
+        // RETROBOX_GREETER_OWN_SERVER: the same without LightDM, for the tests.
+        own_server: daemon.is_some() || std::env::var_os("RETROBOX_GREETER_OWN_SERVER").is_some(),
         session: false,
     };
 
@@ -199,7 +201,7 @@ fn lock_session(cfg: &Config, renderer: &mut Renderer, size: (u32, u32)) -> Exit
     let result = if wayland {
         wayland::run(cfg, renderer)
     } else {
-        let opts = Opts { fullscreen: true, closable: false, locked: true, error: None, session: true };
+        let opts = Opts { fullscreen: true, closable: false, locked: true, error: None, own_server: false, session: true };
         x11::run(cfg, renderer, size, opts, &mut || {
             crate::x11::say("unlock");
             Confirm::Done

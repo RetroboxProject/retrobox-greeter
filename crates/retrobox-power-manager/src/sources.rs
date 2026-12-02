@@ -25,6 +25,14 @@ impl XIdle {
         let r = self.conn.screensaver_query_info(self.root).ok()?.reply().ok()?;
         Some(Duration::from_millis(u64::from(r.ms_since_user_input)))
     }
+
+    /// Counts as input to X: its own screen saver and DPMS timers start again, and a screen saver
+    /// that is on goes off. For gamepads, which X does not see.
+    pub fn reset(&self) {
+        use x11rb::{connection::Connection as _, protocol::xproto::{ConnectionExt as _, ScreenSaver}};
+        let _ = self.conn.force_screen_saver(ScreenSaver::RESET);
+        let _ = self.conn.flush();
+    }
 }
 
 /// The shorter of what is known; None if nothing is.

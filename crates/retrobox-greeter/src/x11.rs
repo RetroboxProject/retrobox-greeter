@@ -19,7 +19,7 @@ use x11rb::{
     protocol::dpms::{ConnectionExt as _, DPMSMode},
     protocol::xproto::{
         AtomEnum, ConnectionExt, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder,
-        KeyButMask, PropMode, WindowClass,
+        KeyButMask, PropMode, ScreenSaver, WindowClass,
     },
     protocol::Event,
     rust_connection::RustConnection,
@@ -55,6 +55,9 @@ pub struct Opts {
     pub locked: bool,
     /// Error to show from the start (`--error`, to see how it looks).
     pub error: Option<String>,
+    /// The X server is the greeter's alone (LightDM's): X's own screen saver and DPMS timers are
+    /// turned off on it (see `run`).
+    pub own_server: bool,
     /// Locks the session it runs in (`--session`): the window takes the keyboard and the pointer
     /// and stays above everything, and `ready` is printed once the first frame is on screen.
     pub session: bool,
@@ -135,7 +138,9 @@ pub fn run(
         conn.set_input_focus(x11rb::protocol::xproto::InputFocus::POINTER_ROOT, win, x11rb::CURRENT_TIME)?;
     }
     conn.flush()?;
-
+    if opts.own_server {
+        no_x_screen_saver(&conn);
+    }
 
     let max_bytes = conn.maximum_request_bytes().saturating_sub(64);
     let pix = Pixmap::new(w, h).ok_or("bad size")?;
@@ -179,6 +184,19 @@ impl Dark {
             self.dpms = false;
         }
     }
+}
+
+/// LightDM's X server is the greeter's alone: X's own screen saver (blanking after 10 minutes without
+/// X input, by default) and DPMS timers are turned off on it. A gamepad is no input to X, so neither
+/// would ever end: on the Switch the screen stayed black for good at the lock screen, with A doing
+/// nothing that could be seen. The greeter turns the screen off itself (`lock_screen_off`).
+fn no_x_screen_saver(conn: &RustConnection) {
+    use x11rb::protocol::xproto::{Blanking, Exposures};
+    let _ = conn.set_screen_saver(0, 0, Blanking::DEFAULT, Exposures::DEFAULT).map(|c| c.check());
+    if conn.extension_information(x11rb::protocol::dpms::X11_EXTENSION_NAME).ok().flatten().is_some() {
+        let _ = conn.dpms_set_timeouts(0, 0, 0).map(|c| c.check());
+    }
+    let _ = conn.flush();
 }
 
 /// Takes the keyboard and the pointer for the lock window. True when both are ours.
@@ -263,6 +281,7 @@ fn event_loop(
     let mut grabbed = !opts.session || grab_input(conn, win.id);
     let mut ready = !opts.session;
     let mut last_raise = Instant::now();
+    let mut last_x_reset = Instant::now() - Duration::from_secs(2);
     // LightDM's lock screen holds the lock file too, once it is on screen: nx-debian's sleep hook
     // leaves the backlight on while it is up, so that it is what the suspend shows. (The in-session
     // one took it before it started, in main: there it also means "one at a time".)
@@ -329,6 +348,12 @@ fn event_loop(
 
         // Pads, which are not input to X at all.
         let polled = pads.poll();
+        if (polled.active || !polled.presses.is_empty()) && last_x_reset.elapsed() >= Duration::from_secs(1) {
+            // To X they are no input: its screen saver would black the screen out under a player
+            // and, once on, stay on whatever the pad did. Each use counts as input to X.
+            let _ = conn.force_screen_saver(ScreenSaver::RESET);
+            last_x_reset = Instant::now();
+        }
         if lock.is_some() {
             // The pad's button codes are offset so they cannot be taken for a keyboard's.
             inputs.extend(polled.presses.iter().map(|&c| Input::Press(0x1_0000 + u32::from(c))));

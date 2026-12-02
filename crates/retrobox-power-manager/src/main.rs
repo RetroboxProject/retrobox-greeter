@@ -454,6 +454,13 @@ fn idle_loop(cfg: &Config, mode: &Mode, logind: Option<&Logind>, locker: &Arc<Mu
             eprintln!("{ME}: cannot read /dev/input (is the user in the `input` group?): the gamepads are not seen, so the screen is never turned off and the idle lock is off");
             warned = true;
         }
+        // Someone is using the gamepads (or anything X does not see): X's own screen saver and DPMS
+        // timers must not black the screen out under them, so it counts as input to X too.
+        if let (Some(d), Some(x)) = (devices, x.as_ref()) {
+            if d < Duration::from_secs(2) && x.idle().is_some_and(|xi| xi > Duration::from_secs(5)) {
+                x.reset();
+            }
+        }
         // The pads must be readable: else someone playing with one would be taken for idleness.
         let Some(idle) = devices.and_then(|d| shortest(x.as_ref().and_then(XIdle::idle), Some(d))) else {
             continue;
