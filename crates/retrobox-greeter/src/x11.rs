@@ -332,11 +332,11 @@ fn event_loop(
         }
 
         let t = start.elapsed().as_secs_f32();
-        let (progress, fade) = match lock.as_ref() {
-            Some(ui) => (ui.progress(now), ui.fade.amount(now)),
-            None => ((0, 0), login_fade.amount(now)),
+        let (progress, fade, swipe) = match lock.as_ref() {
+            Some(ui) => (ui.progress(now), ui.fade.amount(now), ui.swipe()),
+            None => ((0, 0), login_fade.amount(now), None),
         };
-        let view = View { locked: opts.locked, error: error.as_deref(), progress, fade };
+        let view = View { locked: opts.locked, error: error.as_deref(), progress, fade, swipe };
         renderer.render_into(&mut pix, cfg, &status, view, t);
         // tiny-skia is RGBA, the server wants BGRX.
         for (d, s) in buf.chunks_exact_mut(4).zip(pix.data().chunks_exact(4)) {

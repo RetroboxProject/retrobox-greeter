@@ -4,6 +4,7 @@
 
 use crate::{
     config::Config,
+    gesture::SwipeView,
     status::{hint_text, locked_text, Battery, Net, Status},
 };
 use fontdue::{Font, FontSettings, Metrics};
@@ -39,6 +40,9 @@ pub struct View<'a> {
     pub progress: (u32, u32),
     /// 0.0 = as drawn, 1.0 = black: the fade when it unlocks.
     pub fade: f32,
+    /// Lock screen: a finger or the mouse is dragging. A circle with a padlock where it went down,
+    /// a ring that fills with the distance, and the padlock open once letting go would unlock.
+    pub swipe: Option<SwipeView>,
 }
 
 pub struct Renderer {
@@ -119,6 +123,9 @@ impl Renderer {
             if done > 0 && needed > 1 {
                 self.progress_dots(pix, done.min(needed), needed, (w / 2.0, clock_base + 128.0 * s), s, cfg);
             }
+            if let Some(sw) = view.swipe {
+                swipe_feedback(pix, sw, s, cfg);
+            }
         } else {
             // "Press A" hint, bottom centre, pulsing slowly.
             let pulse = 0.5 + 0.5 * (t * std::f32::consts::TAU / 2.4).sin();
@@ -181,22 +188,7 @@ impl Renderer {
         let (iw, gap) = (22.0 * s, 14.0 * s);
         let x0 = centre.0 - (iw + gap + tw) / 2.0;
         let base = centre.1;
-        // Body, then the shackle on top of it.
-        let (bh, sh) = (17.0 * s, 11.0 * s);
-        let by = base - bh;
-        if let Some(p) = rrect(x0, by, iw, bh, 3.5 * s) {
-            pix.fill_path(&p, &paint(accent, 0.95), FillRule::Winding, Transform::identity(), None);
-        }
-        let mut pb = PathBuilder::new();
-        let (l, r) = (x0 + 4.5 * s, x0 + iw - 4.5 * s);
-        pb.move_to(l, by + 1.0 * s);
-        pb.line_to(l, by - sh * 0.45);
-        pb.cubic_to(l, by - sh * 1.55, r, by - sh * 1.55, r, by - sh * 0.45);
-        pb.line_to(r, by + 1.0 * s);
-        if let Some(p) = pb.finish() {
-            let stroke = Stroke { width: 2.6 * s, ..Stroke::default() };
-            pix.stroke_path(&p, &paint(accent, 0.95), &stroke, Transform::identity(), None);
-        }
+        padlock(pix, x0, base, iw, s, accent, 0.95, false);
         self.text(pix, text, px, false, x0 + iw + gap, base, fg, 0.85);
     }
 
@@ -344,6 +336,84 @@ pub fn fade_to_black(pix: &mut Pixmap, amount: f32) {
             *c = ((u32::from(*c) * keep) >> 8) as u8;
         }
     }
+}
+
+/// A padlock `iw` wide, its body's bottom-left corner at (`x0`, `base`). `open`: the shackle is
+/// lifted and its right leg out of the body.
+#[allow(clippy::too_many_arguments)]
+fn padlock(pix: &mut Pixmap, x0: f32, base: f32, iw: f32, s: f32, rgb: [u8; 3], alpha: f32, open: bool) {
+    let k = iw / (22.0 * s); // drawn for 22 px at scale 1
+    let (bh, sh) = (17.0 * s * k, 11.0 * s * k);
+    let by = base - bh;
+    if let Some(p) = rrect(x0, by, iw, bh, 3.5 * s * k) {
+        pix.fill_path(&p, &paint(rgb, alpha), FillRule::Winding, Transform::identity(), None);
+    }
+    let lift = if open { sh * 0.7 } else { 0.0 };
+    let (l, r) = (x0 + 4.5 * s * k, x0 + iw - 4.5 * s * k);
+    let top = by - lift;
+    let mut pb = PathBuilder::new();
+    pb.move_to(l, by + 1.0 * s * k);
+    pb.line_to(l, top - sh * 0.45);
+    pb.cubic_to(l, top - sh * 1.55, r, top - sh * 1.55, r, top - sh * 0.45);
+    pb.line_to(r, if open { top - sh * 0.05 } else { by + 1.0 * s * k });
+    if let Some(p) = pb.finish() {
+        let stroke = Stroke { width: 2.6 * s * k, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() };
+        pix.stroke_path(&p, &paint(rgb, alpha), &stroke, Transform::identity(), None);
+    }
+}
+
+/// The circle under a drag: a disc where it went down, a ring that fills with the distance and a
+/// padlock that opens past the threshold; a faint line and a dot follow the finger or the mouse.
+fn swipe_feedback(pix: &mut Pixmap, sw: SwipeView, s: f32, cfg: &Config) {
+    let (fg, accent, bg) = (cfg.foreground, cfg.accent, cfg.background);
+    let r = 46.0 * s;
+    let (cx, cy) = sw.origin;
+    let (px, py) = sw.pos;
+    let stroke = |w: f32| Stroke { width: w, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() };
+
+    // From the circle's edge to the finger.
+    let (dx, dy) = (px - cx, py - cy);
+    let d = (dx * dx + dy * dy).sqrt();
+    if d > r {
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx + dx / d * r, cy + dy / d * r);
+        pb.line_to(px, py);
+        if let Some(p) = pb.finish() {
+            pix.stroke_path(&p, &paint(if sw.armed { accent } else { fg }, 0.3), &stroke(2.0 * s), Transform::identity(), None);
+        }
+        if let Some(c) = PathBuilder::from_circle(px, py, 7.0 * s) {
+            pix.fill_path(&c, &paint(if sw.armed { accent } else { fg }, 0.6), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    // The disc: background-ish while it would not unlock, the accent once it would.
+    if let Some(c) = PathBuilder::from_circle(cx, cy, r) {
+        let (rgb, a) = if sw.armed { (accent, 0.95) } else { (fg, 0.10) };
+        pix.fill_path(&c, &paint(rgb, a), FillRule::Winding, Transform::identity(), None);
+        pix.stroke_path(&c, &paint(fg, if sw.armed { 0.0 } else { 0.25 }), &stroke(2.0 * s), Transform::identity(), None);
+    }
+    // The ring: clockwise from the top, as far as the drag has gone.
+    if !sw.armed && sw.progress > 0.01 {
+        if let Some(p) = arc(cx, cy, r + 7.0 * s, sw.progress) {
+            pix.stroke_path(&p, &paint(accent, 0.95), &stroke(4.0 * s), Transform::identity(), None);
+        }
+    }
+    // The padlock, centred.
+    let iw = 30.0 * s;
+    let lock_rgb = if sw.armed { bg } else { fg };
+    padlock(pix, cx - iw / 2.0, cy + 15.0 * s, iw, s, lock_rgb, 0.95, sw.armed);
+}
+
+/// An arc of a circle, from 12 o'clock clockwise, `amount` of the full turn.
+fn arc(cx: f32, cy: f32, r: f32, amount: f32) -> Option<Path> {
+    let steps = ((amount * 72.0).ceil() as usize).max(2);
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * amount * i as f32 / steps as f32;
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+    }
+    pb.finish()
 }
 
 fn paint(rgb: [u8; 3], alpha: f32) -> Paint<'static> {

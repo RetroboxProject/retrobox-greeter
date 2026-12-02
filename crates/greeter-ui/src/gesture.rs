@@ -49,42 +49,79 @@ impl PressCounter {
     }
 }
 
-/// One drag with the pointer held (a finger on the touchscreen is one, to X): unlocks as soon as
-/// it has gone `threshold` pixels from where it started, in any direction.
+/// One drag with the pointer held (a finger on the touchscreen is one, to X). It unlocks only when
+/// it is let go at least `threshold` pixels from where it started, in any direction: going back
+/// under the threshold before letting go locks it again, and nothing happens.
 #[derive(Debug)]
 pub struct Swipe {
     threshold: f32,
     from: Option<(i32, i32)>,
+    at: (i32, i32),
+}
+
+/// What a drag in progress looks like, for the circle and padlock on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwipeView {
+    /// Where the finger or the mouse went down.
+    pub origin: (f32, f32),
+    /// Where it is now.
+    pub pos: (f32, f32),
+    /// Distance gone over the threshold, 0.0..=1.0.
+    pub progress: f32,
+    /// Past the threshold: letting go here unlocks.
+    pub armed: bool,
 }
 
 impl Swipe {
     pub fn new(threshold: f32) -> Self {
-        Self { threshold, from: None }
+        Self { threshold: threshold.max(1.0), from: None, at: (0, 0) }
     }
 
-    /// `percent` of the shorter side of a `w` x `h` screen.
+    /// `percent` of the longer side of a `w` x `h` screen (its width, in landscape).
     pub fn for_screen(w: u32, h: u32, percent: u32) -> Self {
-        Self::new(w.min(h) as f32 * percent as f32 / 100.0)
+        Self::new(w.max(h) as f32 * percent as f32 / 100.0)
     }
 
     pub fn down(&mut self, x: i32, y: i32) {
         self.from = Some((x, y));
+        self.at = (x, y);
     }
 
-    /// The pointer moved with the button held. True when this is the swipe.
-    pub fn motion(&mut self, x: i32, y: i32) -> bool {
-        let Some((x0, y0)) = self.from else { return false };
-        let (dx, dy) = ((x - x0) as f32, (y - y0) as f32);
-        if (dx * dx + dy * dy).sqrt() >= self.threshold {
-            self.from = None;
-            return true;
+    /// The pointer moved with the button held.
+    pub fn motion(&mut self, x: i32, y: i32) {
+        if self.from.is_some() {
+            self.at = (x, y);
         }
-        false
     }
 
-    /// Button released (or the drag was cancelled): a plain click is not a swipe.
-    pub fn up(&mut self) {
+    fn distance(&self) -> Option<f32> {
+        let (x0, y0) = self.from?;
+        let (dx, dy) = ((self.at.0 - x0) as f32, (self.at.1 - y0) as f32);
+        Some((dx * dx + dy * dy).sqrt())
+    }
+
+    /// Button released: true when it was let go past the threshold (the swipe).
+    pub fn up(&mut self) -> bool {
+        let armed = self.distance().is_some_and(|d| d >= self.threshold);
         self.from = None;
+        armed
+    }
+
+    /// The drag is dropped without unlocking (the screen went off, the daemon said no).
+    pub fn cancel(&mut self) {
+        self.from = None;
+    }
+
+    /// The drag in progress, if any.
+    pub fn view(&self) -> Option<SwipeView> {
+        let d = self.distance()?;
+        let (x0, y0) = self.from?;
+        Some(SwipeView {
+            origin: (x0 as f32, y0 as f32),
+            pos: (self.at.0 as f32, self.at.1 as f32),
+            progress: (d / self.threshold).clamp(0.0, 1.0),
+            armed: d >= self.threshold,
+        })
     }
 
     pub fn threshold(&self) -> f32 {
@@ -158,37 +195,55 @@ mod tests {
     }
 
     #[test]
-    fn a_swipe_needs_the_distance_in_any_direction() {
-        let mut s = Swipe::for_screen(1280, 720, 25); // 180 px
-        assert!((s.threshold() - 180.0).abs() < 0.01);
-        s.down(600, 600);
-        assert!(!s.motion(610, 500)); // 100 px up
-        assert!(s.motion(600, 410)); // 190 px up
-        // consumed: more motion without a new press does nothing
-        assert!(!s.motion(600, 100));
-
-        s.down(100, 100);
-        assert!(s.motion(300, 100)); // sideways works too
-        s.down(100, 100);
-        assert!(s.motion(100, 300)); // and down
+    fn the_threshold_is_a_share_of_the_longer_side() {
+        assert!((Swipe::for_screen(1280, 720, 25).threshold() - 320.0).abs() < 0.01);
+        assert!((Swipe::for_screen(720, 1280, 25).threshold() - 320.0).abs() < 0.01);
     }
 
     #[test]
-    fn a_click_is_not_a_swipe() {
+    fn a_swipe_unlocks_only_when_let_go_past_the_threshold_in_any_direction() {
         let mut s = Swipe::new(100.0);
-        s.down(50, 50);
-        assert!(!s.motion(60, 55)); // a tap's wobble
-        s.up();
-        assert!(!s.motion(500, 500)); // motion with no press is nothing
+        for (x, y) in [(300, 100), (100, 300), (-100, 100), (171, 171)] {
+            s.down(100, 100);
+            s.motion(x, y);
+            assert!(s.view().unwrap().armed, "{x},{y}");
+            assert!(s.up(), "{x},{y}");
+            assert_eq!(s.view(), None);
+        }
     }
 
     #[test]
-    fn a_short_drag_then_release_then_motion_does_not_count() {
+    fn going_back_under_the_threshold_locks_it_again() {
         let mut s = Swipe::new(100.0);
         s.down(0, 0);
-        assert!(!s.motion(50, 0));
-        s.up();
-        s.down(0, 0); // a new drag measures from its own start
-        assert!(!s.motion(60, 0));
+        s.motion(60, 0);
+        let v = s.view().unwrap();
+        assert!(!v.armed && (v.progress - 0.6).abs() < 0.01);
+        s.motion(150, 0);
+        assert!(s.view().unwrap().armed);
+        assert!((s.view().unwrap().progress - 1.0).abs() < f32::EPSILON, "clamped");
+        s.motion(40, 0); // back
+        assert!(!s.view().unwrap().armed);
+        assert!(!s.up(), "let go under the threshold: nothing");
+    }
+
+    #[test]
+    fn a_click_is_not_a_swipe_and_motion_without_a_press_is_nothing() {
+        let mut s = Swipe::new(100.0);
+        s.down(50, 50);
+        s.motion(60, 55);
+        assert!(!s.up());
+        s.motion(500, 500);
+        assert_eq!(s.view(), None);
+        assert!(!s.up());
+    }
+
+    #[test]
+    fn a_cancelled_drag_does_not_unlock() {
+        let mut s = Swipe::new(100.0);
+        s.down(0, 0);
+        s.motion(0, 400);
+        s.cancel();
+        assert!(!s.up());
     }
 }

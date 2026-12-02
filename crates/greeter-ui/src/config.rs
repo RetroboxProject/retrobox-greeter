@@ -36,7 +36,8 @@ pub struct Config {
     pub unlock_presses: u32,
     /// Lock screen: the most seconds between two of those presses.
     pub unlock_window: f32,
-    /// Lock screen: a finger or mouse drag this long (percent of the screen's shorter side) unlocks it.
+    /// Lock screen: a finger or mouse drag this long (percent of the screen's longer side), let go
+    /// there, unlocks it.
     pub swipe_distance: u32,
     /// Lock screen: seconds after the last input before the greeter turns the screen off. 0 = never.
     pub lock_screen_off: u32,

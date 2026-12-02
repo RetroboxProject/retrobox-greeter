@@ -4,7 +4,7 @@
 
 use crate::{
     config::Config,
-    gesture::{PressCounter, Swipe},
+    gesture::{PressCounter, Swipe, SwipeView},
 };
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,11 @@ impl LockUi {
         self.awake
     }
 
+    /// The drag in progress, for the circle and the padlock.
+    pub fn swipe(&self) -> Option<SwipeView> {
+        if self.awake && !self.fade.running() { self.swipe.view() } else { None }
+    }
+
     /// (presses so far, presses needed) for the dots.
     pub fn progress(&self, now: Instant) -> (u32, u32) {
         (self.counter.progress(now), self.counter.needed())
@@ -105,7 +110,7 @@ impl LockUi {
         self.awake = true;
         self.last_input = now;
         self.counter.reset();
-        self.swipe.up();
+        self.swipe.cancel();
         Effect::Wake
     }
 
@@ -124,11 +129,11 @@ impl LockUi {
                 self.swipe.down(x, y);
                 false
             }
-            Input::PointerMove(x, y) => self.swipe.motion(x, y),
-            Input::PointerUp => {
-                self.swipe.up();
+            Input::PointerMove(x, y) => {
+                self.swipe.motion(x, y);
                 false
             }
+            Input::PointerUp => self.swipe.up(),
             Input::Activity => false,
         };
         if unlocked {
@@ -143,6 +148,7 @@ impl LockUi {
         let after = self.screen_off_after?;
         if self.awake && !self.fade.running() && now.saturating_duration_since(self.last_input) >= after {
             self.awake = false;
+            self.swipe.cancel();
             return Some(Effect::Blank);
         }
         None
@@ -159,7 +165,7 @@ impl LockUi {
     pub fn refused(&mut self, now: Instant) {
         self.fade.cancel();
         self.counter.reset();
-        self.swipe.up();
+        self.swipe.cancel();
         self.last_input = now;
     }
 }
@@ -206,14 +212,30 @@ mod tests {
     }
 
     #[test]
-    fn a_swipe_unlocks_once_but_a_tap_does_not() {
+    fn a_swipe_unlocks_when_let_go_past_the_threshold_but_a_tap_does_not() {
         let t0 = Instant::now();
-        let mut ui = LockUi::new(&cfg(), 1280, 720, t0);
+        let mut ui = LockUi::new(&cfg(), 1280, 720, t0); // 25 % of 1280 = 320 px
         assert_eq!(ui.input(Input::PointerDown(100, 600), at(t0, 10)), None);
         assert_eq!(ui.input(Input::PointerMove(104, 598), at(t0, 20)), None);
         assert_eq!(ui.input(Input::PointerUp, at(t0, 30)), None); // a tap
+        assert_eq!(ui.swipe(), None);
         assert_eq!(ui.input(Input::PointerDown(100, 600), at(t0, 500)), None);
-        assert_eq!(ui.input(Input::PointerMove(100, 300), at(t0, 600)), Some(Effect::Unlock)); // 300 px > 180
+        assert_eq!(ui.input(Input::PointerMove(500, 600), at(t0, 600)), None, "past it, but still held");
+        assert!(ui.swipe().unwrap().armed);
+        assert_eq!(ui.input(Input::PointerUp, at(t0, 700)), Some(Effect::Unlock));
+    }
+
+    #[test]
+    fn a_swipe_taken_back_before_letting_go_does_not_unlock() {
+        let t0 = Instant::now();
+        let mut ui = LockUi::new(&cfg(), 1280, 720, t0);
+        ui.input(Input::PointerDown(100, 100), at(t0, 0));
+        ui.input(Input::PointerMove(600, 100), at(t0, 100));
+        assert!(ui.swipe().unwrap().armed);
+        ui.input(Input::PointerMove(200, 100), at(t0, 200));
+        assert!(!ui.swipe().unwrap().armed);
+        assert_eq!(ui.input(Input::PointerUp, at(t0, 300)), None);
+        assert!(!ui.fade.running());
     }
 
     #[test]
@@ -240,7 +262,8 @@ mod tests {
         let mut ui = LockUi::new(&cfg(), 1280, 720, t0);
         ui.tick(at(t0, 10_000));
         assert_eq!(ui.input(Input::PointerDown(0, 0), at(t0, 11_000)), Some(Effect::Wake));
-        assert_eq!(ui.input(Input::PointerMove(0, 600), at(t0, 11_100)), None, "the press that woke it is not part of the drag");
+        assert_eq!(ui.input(Input::PointerMove(0, 700), at(t0, 11_100)), None, "the press that woke it is not part of the drag");
+        assert_eq!(ui.input(Input::PointerUp, at(t0, 11_200)), None);
     }
 
     #[test]

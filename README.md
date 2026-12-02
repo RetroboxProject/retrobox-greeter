@@ -89,7 +89,10 @@ hint. It shows the time and the status, and **does not say how to unlock**:
 
 - **Unlock:** the same button, three times in a row (a gamepad's or the keyboard's: Switch-style), each
   within `unlock_window` seconds of the last; another button, or too long a pause, starts the count again;
-  a key held down is one press. Or one swipe of a finger or the mouse (`swipe_distance`). Dots show the
+  a key held down is one press. Or one swipe of a finger or the mouse: a circle with a padlock appears where it went down and a ring fills
+  as it goes; past `swipe_distance` percent of the screen's longer side the padlock opens, and letting go there
+  unlocks. Coming back under it closes the padlock again, and letting go then does nothing. `--png --locked --swipe X0,Y0,X1,Y1`
+  draws it. Dots show the
   count once the first press is in. `unlock_presses`, `unlock_window`, `swipe_distance` in `greeter.ini`.
 - **Fade:** it fades to black (`fade_ms`) before handing over to the session.
 - **Screen off:** `lock_screen_off` seconds after the last input the greeter turns the screen off, by the
