@@ -23,6 +23,7 @@
 //!
 //! `retrobox-power-manager --now` locks right away. `--status` prints what it sees every second.
 
+mod audio;
 mod idle;
 mod logic;
 mod screen;
@@ -31,6 +32,7 @@ mod sources;
 
 use greeter_ui::{activity::Activity, config::LockWith, session_lock, Config};
 use idle::{idle_inhibited, IdleWatch, Inhibitor, Sample, Screen, ScreenOffWatch};
+use audio::Muter;
 use logic::{Backend, Locker};
 use screen::Blanker;
 use screensaver::Shared;
@@ -170,11 +172,13 @@ struct Spawner {
     mode: Mode,
     greeter: PathBuf,
     config: Option<PathBuf>,
+    /// The session's sound, off as the lock screen comes up (the daemon's; not `--now`'s).
+    muter: Option<Arc<Mutex<Muter>>>,
 }
 
 impl Spawner {
     fn new(logind: Option<Logind>, mode: Mode, config: Option<PathBuf>) -> Self {
-        Self { logind, mode, greeter: greeter_path(), config }
+        Self { logind, mode, greeter: greeter_path(), config, muter: None }
     }
 
     /// LightDM's `Lock`, then wait until our session stops being the active one: the greeter is up.
@@ -221,6 +225,10 @@ impl Backend for Spawner {
     }
 
     fn lock(&mut self, wait: Duration) -> Result<bool, String> {
+        // At once, not at the next look of the idle loop: a suspend follows within a second.
+        if let Some(m) = &self.muter {
+            m.lock().unwrap_or_else(|e| e.into_inner()).mute();
+        }
         if let Mode::Greeter { path, iface } = &self.mode {
             return self.lock_greeter(path, iface, wait);
         }
@@ -320,7 +328,14 @@ fn run(cfg: &Config, config: Option<&Path>) -> ExitCode {
         mode = Mode::Session;
     }
     let patience = mode.patience();
-    let mut l = Locker::new(Spawner::new(logind.clone(), mode.clone(), config.map(Path::to_path_buf)), sleep.is_some(), patience);
+    let how = match mode {
+        Mode::Greeter { .. } => audio::How::SuspendOutputs,
+        Mode::Session => audio::How::MuteStreams,
+    };
+    let muter = Arc::new(Mutex::new(Muter::new(how, cfg.lock_mutes)));
+    let mut spawner = Spawner::new(logind.clone(), mode.clone(), config.map(Path::to_path_buf));
+    spawner.muter = Some(muter.clone());
+    let mut l = Locker::new(spawner, sleep.is_some(), patience);
     l.start();
     let locker = Arc::new(Mutex::new(l));
 
@@ -379,7 +394,7 @@ fn run(cfg: &Config, config: Option<&Path>) -> ExitCode {
         if cfg.idle_lock > 0 { format!("{} s", cfg.idle_lock) } else { "off".into() },
         if cfg.screen_off > 0 { format!("{} min", cfg.screen_off) } else { "off".into() },
     );
-    idle_loop(cfg, &mode, logind.as_ref(), &locker, &shared);
+    idle_loop(cfg, &mode, logind.as_ref(), &locker, &shared, &muter);
     ExitCode::SUCCESS
 }
 
@@ -415,7 +430,7 @@ fn own_uid() -> u32 {
     std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
 }
 
-fn idle_loop(cfg: &Config, mode: &Mode, logind: Option<&Logind>, locker: &Arc<Mutex<Locker<Spawner>>>, shared: &Shared) {
+fn idle_loop(cfg: &Config, mode: &Mode, logind: Option<&Logind>, locker: &Arc<Mutex<Locker<Spawner>>>, shared: &Shared, muter: &Mutex<Muter>) {
     let start = Instant::now();
     let uid = own_uid();
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
@@ -432,6 +447,8 @@ fn idle_loop(cfg: &Config, mode: &Mode, logind: Option<&Logind>, locker: &Arc<Mu
         thread::sleep(if screen_watch.dark() { Duration::from_millis(150) } else { Duration::from_secs(1) });
         let now = Instant::now();
 
+        // The session's sound: off while any lock screen is up (a stream started meanwhile too).
+        muter.lock().unwrap_or_else(|e| e.into_inner()).follow(is_locked(mode, logind));
         // LockedHint is ours to keep only for our own lock screen: LightDM's greeter has its session.
         let locked = session_lock::is_locked();
         if locked != was_locked {

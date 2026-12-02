@@ -63,6 +63,23 @@ EOS
 chmod +x "${tmp}/greeter"
 export RETROBOX_GREETER="${tmp}/greeter"
 
+# A pactl: one output (its state in ${tmp}/sink-state) and two streams, a game's and the lock
+# screen's; every change is logged as "pactl ...".
+mkdir -p "${tmp}/bin"
+cat > "${tmp}/bin/pactl" << EOS
+#!/bin/sh
+st="${tmp}/sink-state"
+[ -s "\${st}" ] || echo RUNNING > "\${st}"
+case "\$*" in
+"list short sinks") printf '0\tspeaker\tmodule-alsa-card.c\ts16le 2ch 48000Hz\t%s\n' "\$(cat "\${st}")" ;;
+"list sink-inputs") printf 'Sink Input #7\n\tMute: no\n\tProperties:\n\t\tapplication.process.binary = "retroarch"\n\nSink Input #8\n\tMute: no\n\tProperties:\n\t\tapplication.process.binary = "retrobox-greeter"\n' ;;
+"suspend-sink speaker 1") echo SUSPENDED > "\${st}"; echo "pactl \$*" >> "${tmp}/log" ;;
+"suspend-sink speaker 0") echo IDLE > "\${st}"; echo "pactl \$*" >> "${tmp}/log" ;;
+*) echo "pactl \$*" >> "${tmp}/log" ;;
+esac
+EOS
+chmod +x "${tmp}/bin/pactl"
+export PATH="${tmp}/bin:${PATH}"
 log() { cat "${tmp}/log" 2> /dev/null; }
 count() { log | grep -c "^$1" || true; }
 ctl() { dbus-send --system --dest=org.freedesktop.login1 --type=method_call /org/test/Control "org.test.Control.$1" "${@:2}" > /dev/null; }
@@ -229,6 +246,44 @@ sleep 1.2
 check "lock_with = session in a LightDM session: the in-session lock screen" bash -c '[ "$(grep -c "^LOCK" "$1")" -eq 1 ] && ! grep -q DMLOCK "$1"' _ "${tmp}/log"
 ctl PrepareForSleep boolean:false
 unlock
+
+# --- the session's sound while locked
+LDM="XDG_SESSION_PATH=/org/freedesktop/DisplayManager/Session0"
+begin "lock_on_suspend = yes\nidle_lock = 0\nscreen_off = 0" "" "${LDM}"
+ctl PrepareForSleep boolean:true
+sleep 1.5
+check "LightDM's greeter up: the session's outputs are suspended (the card is free for the greeter)" \
+    bash -c 'grep -qx "pactl suspend-sink speaker 1" "$1" && [ -e "$2" ]' _ "${tmp}/log" "${tmp}/run/retrobox/sound-off"
+check "...not its streams muted" bash -c '! grep -q "set-sink-input-mute" "$1"' _ "${tmp}/log"
+ctl PrepareForSleep boolean:false
+echo RUNNING > "${tmp}/sink-state" # nx-debian's hook would wake it at the resume: it must not stay so
+sleep 1.5
+check "...and again, if something wakes one while locked" test "$(grep -c "^pactl suspend-sink speaker 1" "${tmp}/log")" -ge 2
+ctl SetActive boolean:true
+sleep 1.5
+check "unlocked: woken, and the marker for the sleep hook is gone" \
+    bash -c 'grep -qx "pactl suspend-sink speaker 0" "$1" && [ ! -e "$2" ]' _ "${tmp}/log" "${tmp}/run/retrobox/sound-off"
+
+begin "lock_on_suspend = yes\nlock_with = session\nidle_lock = 0\nscreen_off = 0"
+ctl PrepareForSleep boolean:true
+sleep 1.2
+check "the in-session lock screen: every stream muted but the lock screen's own" \
+    bash -c 'grep -qx "pactl set-sink-input-mute 7 1" "$1" && ! grep -q "set-sink-input-mute 8" "$1" && ! grep -q "suspend-sink" "$1"' _ "${tmp}/log"
+check "...and written down, for a power manager that dies" grep -qx 7 "${tmp}/run/retrobox/muted-streams"
+ctl PrepareForSleep boolean:false
+unlock
+sleep 1.2
+check "unlocked: the stream unmuted" bash -c 'grep -qx "pactl set-sink-input-mute 7 0" "$1" && [ ! -e "$2" ]' _ "${tmp}/log" "${tmp}/run/retrobox/muted-streams"
+echo 7 > "${tmp}/run/retrobox/muted-streams"
+begin "lock_on_suspend = yes\nlock_with = session\nidle_lock = 0\nscreen_off = 0"
+check "a power manager that died with a stream muted: the next one unmutes it" grep -qx "pactl set-sink-input-mute 7 0" "${tmp}/log"
+
+begin "lock_on_suspend = yes\nlock_mutes = no\nidle_lock = 0\nscreen_off = 0" "" "${LDM}"
+ctl PrepareForSleep boolean:true
+sleep 1.5
+check "lock_mutes = no: the sound is left alone" bash -c '! grep -q "^pactl" "$1"' _ "${tmp}/log"
+ctl PrepareForSleep boolean:false
+ctl SetActive boolean:true
 
 # --- --now
 begin "lock_on_suspend = no\nidle_lock = 0\nscreen_off = 0"

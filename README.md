@@ -91,6 +91,14 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
   installs `/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf` (6 s; the last drop-in wins, so it
   overrides nx-debian's 250 ms), which applies after a reboot. A suspend never waits longer than the lock
   screen takes.
+- **Sound while locked** (`lock_mutes`, default on): the session's sound is off for as long as a lock screen is
+  up, and comes back at the unlock, through `pactl` (PulseAudio or PipeWire's pulse server). With LightDM's
+  greeter every output of the session's server is suspended, which also closes the sound card, so the greeter
+  (another user, another audio server) can play sounds of its own on it; meanwhile
+  `$XDG_RUNTIME_DIR/retrobox/sound-off` tells nx-debian's sleep hook to leave them alone at a resume, and they
+  are woken at the unlock. With the in-session lock screen every stream is muted but its own; the ones it
+  muted are written down in `$XDG_RUNTIME_DIR/retrobox/muted-streams` (PulseAudio remembers a stream's mute for
+  its application), and a power manager that starts unmutes what an earlier one left muted.
 - **Screen off** (`screen_off`, minutes, default 5, `0` = never): the backlight's `bl_power` when the user may
   write it (group `video`), else X's DPMS, else `wlopm` under Wayland. The first input turns it on. logind's
   `IdleHint` follows it.

@@ -35,6 +35,9 @@ pub struct Config {
     /// --session`, drawn in the session itself. `Auto`: the greeter in a LightDM session, else the
     /// in-session one.
     pub lock_with: LockWith,
+    /// Power manager: the session's sound off while the lock screen is up (not the lock screen's
+    /// own).
+    pub lock_mutes: bool,
     /// Power manager: lock after this many seconds without input while nothing inhibits idling
     /// (EmulationStation: a running game holds an idle inhibitor). 0 = never.
     pub idle_lock: u32,
@@ -72,6 +75,7 @@ impl Default for Config {
             session: DEFAULT_SESSION.into(),
             lock_on_suspend: true,
             lock_with: LockWith::Auto,
+            lock_mutes: true,
             idle_lock: 300,
             screen_off: 5,
             unlock_presses: 3,
@@ -117,6 +121,7 @@ impl Config {
                 "user" => self.user = v.into(),
                 "session" => self.session = v.into(),
                 "lock_on_suspend" => set_bool(&mut self.lock_on_suspend, v),
+                "lock_mutes" => set_bool(&mut self.lock_mutes, v),
                 "lock_with" => match v.to_ascii_lowercase().as_str() {
                     "auto" => self.lock_with = LockWith::Auto,
                     "greeter" | "lightdm" => self.lock_with = LockWith::Greeter,
