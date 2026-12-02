@@ -3,18 +3,20 @@
 //! Runs inside the user's session (Openbox's session.d, `/etc/xdg/autostart`, or labwc's
 //! autostart), under X11 or Wayland, with or without LightDM:
 //!
-//! - **Before a suspend** it puts the lock screen up in this session (`retrobox-greeter
-//!   --session`) and lets the suspend go on once it is on screen: it covers the second or two the
-//!   kernel takes to suspend, and it is what the resume shows (`lock_on_suspend`). It holds a
-//!   logind delay inhibitor for that.
+//! - **Before a suspend** it puts the lock screen up and lets the suspend go on once it is on
+//!   screen: it covers the second or two the kernel takes to suspend, and it is what the resume
+//!   shows (`lock_on_suspend`). It holds a logind delay inhibitor for that. The lock screen
+//!   (`lock_with`) is LightDM's greeter on its own VT in a session LightDM started, else
+//!   `retrobox-greeter --session` drawn in the session itself.
 //! - **After `screen_off` minutes without input** it turns the screen off (the backlight, X's
 //!   DPMS or `wlopm`); the first input turns it on.
 //! - **After `idle_lock` seconds without input** it locks.
 //! - Neither counts while an `idle` inhibitor of the user is held in logind (retrobox-core holds
 //!   one while a game runs) or through org.freedesktop.ScreenSaver, which it serves on the
 //!   session bus when no desktop does (video players, browsers).
-//! - `loginctl lock-session` locks and `loginctl unlock-session` unlocks; it keeps logind's
-//!   `LockedHint` and `IdleHint` of the session up to date.
+//! - `loginctl lock-session` locks and, with the in-session lock screen, `loginctl
+//!   unlock-session` unlocks; it keeps logind's `LockedHint` (in-session lock screen) and
+//!   `IdleHint` of the session up to date.
 //!
 //! Input is every device in /dev/input (keyboards, mice, touchscreens, gamepads; the user must be
 //! in `input`), and X's idle time under X11.
@@ -27,7 +29,7 @@ mod screen;
 mod screensaver;
 mod sources;
 
-use greeter_ui::{activity::Activity, session_lock, Config};
+use greeter_ui::{activity::Activity, config::LockWith, session_lock, Config};
 use idle::{idle_inhibited, IdleWatch, Inhibitor, Sample, Screen, ScreenOffWatch};
 use logic::{Backend, Locker};
 use screen::Blanker;
@@ -53,9 +55,62 @@ const ME: &str = "retrobox-power-manager";
 const LOGIN1: &str = "org.freedesktop.login1";
 const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
 const LOGIN1_SESSION: &str = "org.freedesktop.login1.Session";
-/// How long a suspend waits for the lock screen to be on screen. The drop-in the package installs
-/// (50-retrobox-power-manager.conf) gives logind's InhibitDelayMaxSec a little more.
-const PATIENCE: Duration = Duration::from_secs(2);
+const DM: &str = "org.freedesktop.DisplayManager";
+/// How long a suspend waits for the lock screen to be on screen: the in-session one is up in a
+/// fraction of a second, LightDM's greeter takes seconds (an X server on another VT). The drop-in
+/// the package installs (50-retrobox-power-manager.conf) gives logind's InhibitDelayMaxSec a little
+/// more than the longer one.
+const PATIENCE_SESSION: Duration = Duration::from_secs(2);
+const PATIENCE_GREETER: Duration = Duration::from_secs(5);
+
+/// Which lock screen, once `lock_with` is resolved against where it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Mode {
+    /// LightDM's greeter: its `Lock` on this D-Bus object (a session's, else the seat's).
+    Greeter { path: String, iface: &'static str },
+    /// `retrobox-greeter --session`.
+    Session,
+}
+
+impl Mode {
+    /// LightDM puts XDG_SESSION_PATH / XDG_SEAT_PATH in the environment of the sessions it starts,
+    /// and only there.
+    fn resolve(lock_with: LockWith) -> Self {
+        let env = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
+        let target = env("XDG_SESSION_PATH")
+            .map(|p| (p, "org.freedesktop.DisplayManager.Session"))
+            .or_else(|| env("XDG_SEAT_PATH").map(|p| (p, "org.freedesktop.DisplayManager.Seat")));
+        match (lock_with, target) {
+            (LockWith::Session, _) => Mode::Session,
+            (_, Some((path, iface))) => Mode::Greeter { path, iface },
+            (LockWith::Greeter, None) => {
+                eprintln!("{ME}: lock_with = greeter, but this session was not started by LightDM (no XDG_SESSION_PATH): the lock screen is drawn in the session");
+                Mode::Session
+            }
+            (LockWith::Auto, None) => Mode::Session,
+        }
+    }
+
+    fn patience(&self) -> Duration {
+        match self {
+            Mode::Greeter { .. } => PATIENCE_GREETER,
+            Mode::Session => PATIENCE_SESSION,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Mode::Greeter { .. } => "LightDM's greeter",
+            Mode::Session => "in the session",
+        }
+    }
+}
+
+/// Is the session locked? The in-session lock screen is up, or (greeter mode) LightDM's greeter
+/// has the screen: our session is not the active one.
+fn is_locked(mode: &Mode, logind: Option<&Logind>) -> bool {
+    session_lock::is_locked() || (matches!(mode, Mode::Greeter { .. }) && !logind.is_none_or(Logind::active))
+}
 
 /// logind, on the system bus.
 #[derive(Clone)]
@@ -109,16 +164,32 @@ impl Logind {
     }
 }
 
-/// Puts `retrobox-greeter --session` up.
+/// Puts the lock screen up: `retrobox-greeter --session`, or LightDM's greeter.
 struct Spawner {
     logind: Option<Logind>,
+    mode: Mode,
     greeter: PathBuf,
     config: Option<PathBuf>,
 }
 
 impl Spawner {
-    fn new(logind: Option<Logind>, config: Option<PathBuf>) -> Self {
-        Self { logind, greeter: greeter_path(), config }
+    fn new(logind: Option<Logind>, mode: Mode, config: Option<PathBuf>) -> Self {
+        Self { logind, mode, greeter: greeter_path(), config }
+    }
+
+    /// LightDM's `Lock`, then wait until our session stops being the active one: the greeter is up.
+    fn lock_greeter(&self, path: &str, iface: &str, wait: Duration) -> Result<bool, String> {
+        let logind = self.logind.as_ref().ok_or("no logind: cannot tell when the greeter is up")?;
+        let dm = Proxy::new(&logind.conn, DM, path, iface).map_err(|e| e.to_string())?;
+        dm.call::<_, _, ()>("Lock", &()).map_err(|e| format!("LightDM Lock: {e}"))?;
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            if !logind.active() {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(false)
     }
 }
 
@@ -146,10 +217,13 @@ impl Backend for Spawner {
     }
 
     fn locked(&mut self) -> bool {
-        session_lock::is_locked()
+        is_locked(&self.mode, self.logind.as_ref())
     }
 
     fn lock(&mut self, wait: Duration) -> Result<bool, String> {
+        if let Mode::Greeter { path, iface } = &self.mode {
+            return self.lock_greeter(path, iface, wait);
+        }
         let mut cmd = Command::new(&self.greeter);
         cmd.arg("--session").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
         if let Some(c) = &self.config {
@@ -206,7 +280,10 @@ fn main() -> ExitCode {
         return watch_status(&cfg);
     }
     if now {
-        let mut l = Locker::new(Spawner::new(None, config), false, PATIENCE);
+        let mode = Mode::resolve(cfg.lock_with);
+        let logind = if matches!(mode, Mode::Greeter { .. }) { Logind::connect().ok() } else { None };
+        let patience = mode.patience();
+        let mut l = Locker::new(Spawner::new(logind, mode, config), false, patience);
         return match l.lock_now() {
             Ok(_) => ExitCode::SUCCESS,
             Err(e) => {
@@ -237,7 +314,13 @@ fn run(cfg: &Config, config: Option<&Path>) -> ExitCode {
     } else {
         None
     };
-    let mut l = Locker::new(Spawner::new(logind.clone(), config.map(Path::to_path_buf)), sleep.is_some(), PATIENCE);
+    let mut mode = Mode::resolve(cfg.lock_with);
+    if matches!(mode, Mode::Greeter { .. }) && logind.is_none() {
+        eprintln!("{ME}: without logind the greeter cannot be watched: the lock screen is drawn in the session");
+        mode = Mode::Session;
+    }
+    let patience = mode.patience();
+    let mut l = Locker::new(Spawner::new(logind.clone(), mode.clone(), config.map(Path::to_path_buf)), sleep.is_some(), patience);
     l.start();
     let locker = Arc::new(Mutex::new(l));
 
@@ -264,7 +347,7 @@ fn run(cfg: &Config, config: Option<&Path>) -> ExitCode {
                 }
             });
         }
-        if let Ok(sig) = session.receive_signal("Unlock") {
+        if let (Ok(sig), Mode::Session) = (session.receive_signal("Unlock"), &mode) {
             let _ = thread::Builder::new().name("unlock-signal".into()).spawn(move || {
                 for _ in sig {
                     eprintln!("{ME}: logind asked to unlock the session");
@@ -278,23 +361,25 @@ fn run(cfg: &Config, config: Option<&Path>) -> ExitCode {
     let shared = Arc::new(Shared::default());
     let _screensaver = {
         let locker = locker.clone();
+        let (m, l) = (mode.clone(), logind.clone());
         screensaver::serve(
             shared.clone(),
             move || {
                 log_lock(grab(&locker).lock_now());
                 true
             },
-            session_lock::is_locked,
+            move || is_locked(&m, l.as_ref()),
         )
     };
 
     eprintln!(
-        "{ME}: waiting (lock on suspend: {}, idle lock: {}, screen off: {})",
+        "{ME}: waiting (lock screen: {}, lock on suspend: {}, idle lock: {}, screen off: {})",
+        mode.name(),
         if grab(&locker).holds_suspend() { "on" } else { "off" },
         if cfg.idle_lock > 0 { format!("{} s", cfg.idle_lock) } else { "off".into() },
         if cfg.screen_off > 0 { format!("{} min", cfg.screen_off) } else { "off".into() },
     );
-    idle_loop(cfg, logind.as_ref(), &locker, &shared);
+    idle_loop(cfg, &mode, logind.as_ref(), &locker, &shared);
     ExitCode::SUCCESS
 }
 
@@ -330,7 +415,7 @@ fn own_uid() -> u32 {
     std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
 }
 
-fn idle_loop(cfg: &Config, logind: Option<&Logind>, locker: &Arc<Mutex<Locker<Spawner>>>, shared: &Shared) {
+fn idle_loop(cfg: &Config, mode: &Mode, logind: Option<&Logind>, locker: &Arc<Mutex<Locker<Spawner>>>, shared: &Shared) {
     let start = Instant::now();
     let uid = own_uid();
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
@@ -347,6 +432,7 @@ fn idle_loop(cfg: &Config, logind: Option<&Logind>, locker: &Arc<Mutex<Locker<Sp
         thread::sleep(if screen_watch.dark() { Duration::from_millis(150) } else { Duration::from_secs(1) });
         let now = Instant::now();
 
+        // LockedHint is ours to keep only for our own lock screen: LightDM's greeter has its session.
         let locked = session_lock::is_locked();
         if locked != was_locked {
             if let Some(l) = logind {
@@ -377,7 +463,7 @@ fn idle_loop(cfg: &Config, logind: Option<&Logind>, locker: &Arc<Mutex<Locker<Sp
                 eprintln!("{ME}: cannot list the inhibitors ({e}): leaving the screen alone");
                 true
             });
-        let on_screen = !locked && logind.is_none_or(Logind::active);
+        let on_screen = !is_locked(mode, logind) && logind.is_none_or(Logind::active);
         let sample = Sample { idle, inhibited, on_screen };
 
         match screen_watch.tick(sample, now) {
@@ -412,12 +498,17 @@ fn watch_status(cfg: &Config) -> ExitCode {
     let x = XIdle::connect();
     let mut input = Activity::new(start);
     let logind = Logind::connect().ok();
+    let mode = Mode::resolve(cfg.lock_with);
     println!(
-        "idle_lock = {} s, screen_off = {} min, lock_on_suspend = {}, lock screen: {}",
+        "idle_lock = {} s, screen_off = {} min, lock_on_suspend = {}, lock screen: {} ({})",
         cfg.idle_lock,
         cfg.screen_off,
         cfg.lock_on_suspend,
-        greeter_path().display()
+        mode.name(),
+        match &mode {
+            Mode::Greeter { path, .. } => path.clone(),
+            Mode::Session => greeter_path().display().to_string(),
+        }
     );
     loop {
         let now = Instant::now();
@@ -435,7 +526,7 @@ fn watch_status(cfg: &Config) -> ExitCode {
             if devices.is_none() { ", /dev/input NOT readable" } else { "" },
             inhibited,
             logind.as_ref().is_none_or(Logind::active),
-            session_lock::is_locked(),
+            is_locked(&mode, logind.as_ref()),
         );
         thread::sleep(Duration::from_secs(1));
     }

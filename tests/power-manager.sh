@@ -187,6 +187,49 @@ sleep 3.0
 check "the client gone, the screen goes off" test "$(power)" = 4
 xdotool mousemove_relative 5 5; sleep 0.4
 
+# --- LightDM's greeter as the lock screen (a session LightDM started: XDG_SESSION_PATH)
+LDM="XDG_SESSION_PATH=/org/freedesktop/DisplayManager/Session0"
+begin "lock_on_suspend = yes\nidle_lock = 0\nscreen_off = 0" "" "${LDM}"
+check "in a LightDM session it says it locks with the greeter" grep -q "lock screen: LightDM's greeter" "${tmp}/err"
+start_ns="$(date +%s%N)"
+ctl PrepareForSleep boolean:true
+for _ in $(seq 1 80); do [ "$(count inhibitor-released)" -ge 1 ] && break; sleep 0.05; done
+ms=$((($(date +%s%N) - start_ns) / 1000000))
+check "a suspend asks LightDM to lock" test "$(count DMLOCK)" -eq 1
+check "...and lets the suspend go only once the greeter is up (${ms} ms)" \
+    bash -c 'grep -n "" "$1" | grep -E "greeter-up|inhibitor-released" | head -1 | grep -q greeter-up' _ "${tmp}/log"
+check "...without the in-session lock screen" locks 0
+ctl PrepareForSleep boolean:false
+sleep 0.4
+ctl PrepareForSleep boolean:true
+sleep 0.6
+check "a second suspend with the greeter up asks for nothing" test "$(count DMLOCK)" -eq 1
+ctl PrepareForSleep boolean:false
+ctl SetActive boolean:true # A at the greeter: back to the session
+
+export FAKE_GREETER_MS=9000 # for the fake LightDM: its greeter never comes up in time
+begin "lock_on_suspend = yes\nidle_lock = 0\nscreen_off = 0" "" "${LDM}"
+unset FAKE_GREETER_MS
+start_ns="$(date +%s%N)"
+ctl PrepareForSleep boolean:true
+for _ in $(seq 1 160); do [ "$(count inhibitor-released)" -ge 1 ] && break; sleep 0.05; done
+ms=$((($(date +%s%N) - start_ns) / 1000000))
+check "a greeter that never comes up holds the suspend 5 s at most (${ms} ms)" test "${ms}" -ge 4500 -a "${ms}" -lt 6500 -a "$(count inhibitor-released)" -eq 1
+
+begin "lock_on_suspend = no\nidle_lock = 3\nscreen_off = 0" "" "${LDM}"
+sleep 3.8
+check "the idle lock uses the greeter too" test "$(count DMLOCK)" -eq 1
+sleep 3.5
+check "...once" test "$(count DMLOCK)" -eq 1
+ctl SetActive boolean:true
+
+begin "lock_on_suspend = yes\nlock_with = session\nidle_lock = 0\nscreen_off = 0" "" "${LDM}"
+ctl PrepareForSleep boolean:true
+sleep 1.2
+check "lock_with = session in a LightDM session: the in-session lock screen" bash -c '[ "$(grep -c "^LOCK" "$1")" -eq 1 ] && ! grep -q DMLOCK "$1"' _ "${tmp}/log"
+ctl PrepareForSleep boolean:false
+unlock
+
 # --- --now
 begin "lock_on_suspend = no\nidle_lock = 0\nscreen_off = 0"
 "${PM}" --now --config "${tmp}/pm.ini" 2>> "${tmp}/err"

@@ -30,6 +30,11 @@ pub struct Config {
     /// Power manager: put the lock screen up when the system suspends (it is on screen at once and
     /// covers the seconds the suspend takes, and it is what the resume shows).
     pub lock_on_suspend: bool,
+    /// Power manager: which lock screen. `Greeter`: LightDM's (this greeter on its own VT and X
+    /// server, as at login; a session started by LightDM only). `Session`: `retrobox-greeter
+    /// --session`, drawn in the session itself. `Auto`: the greeter in a LightDM session, else the
+    /// in-session one.
+    pub lock_with: LockWith,
     /// Power manager: lock after this many seconds without input while nothing inhibits idling
     /// (EmulationStation: a running game holds an idle inhibitor). 0 = never.
     pub idle_lock: u32,
@@ -66,6 +71,7 @@ impl Default for Config {
             user: String::new(),
             session: DEFAULT_SESSION.into(),
             lock_on_suspend: true,
+            lock_with: LockWith::Auto,
             idle_lock: 300,
             screen_off: 5,
             unlock_presses: 3,
@@ -111,6 +117,12 @@ impl Config {
                 "user" => self.user = v.into(),
                 "session" => self.session = v.into(),
                 "lock_on_suspend" => set_bool(&mut self.lock_on_suspend, v),
+                "lock_with" => match v.to_ascii_lowercase().as_str() {
+                    "auto" => self.lock_with = LockWith::Auto,
+                    "greeter" | "lightdm" => self.lock_with = LockWith::Greeter,
+                    "session" => self.lock_with = LockWith::Session,
+                    _ => eprintln!("retrobox-greeter: lock_with = {v}: auto, greeter or session"),
+                },
                 "idle_lock" => set_num(&mut self.idle_lock, v, 0, 86_400),
                 "screen_off" => set_num(&mut self.screen_off, v, 0, 1_440),
                 "unlock_presses" => set_num(&mut self.unlock_presses, v, 1, 10),
@@ -151,6 +163,14 @@ fn set_num<T: std::str::FromStr + PartialOrd + Copy>(out: &mut T, v: &str, lo: T
     }
 }
 
+/// Which lock screen the power manager puts up (`lock_with`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockWith {
+    Auto,
+    Greeter,
+    Session,
+}
+
 fn set_bool(out: &mut bool, v: &str) {
     match v.to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => *out = true,
@@ -189,6 +209,11 @@ mod tests {
         let mut c = Config::default();
         assert_eq!(c.session, "retrobox-openbox");
         assert!(c.lock_on_suspend);
+        assert_eq!(c.lock_with, LockWith::Auto);
+        c.apply("lock_with = LightDM");
+        assert_eq!(c.lock_with, LockWith::Greeter);
+        c.apply("lock_with = session\nlock_with = nonsense");
+        assert_eq!(c.lock_with, LockWith::Session);
         c.apply("session =\nlock_on_suspend = no");
         assert_eq!(c.session, "");
         assert!(!c.lock_on_suspend);

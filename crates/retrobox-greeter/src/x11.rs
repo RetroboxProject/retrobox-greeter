@@ -263,6 +263,11 @@ fn event_loop(
     let mut grabbed = !opts.session || grab_input(conn, win.id);
     let mut ready = !opts.session;
     let mut last_raise = Instant::now();
+    // LightDM's lock screen holds the lock file too, once it is on screen: nx-debian's sleep hook
+    // leaves the backlight on while it is up, so that it is what the suspend shows. (The in-session
+    // one took it before it started, in main: there it also means "one at a time".)
+    let mut _shown_hold: Option<greeter_ui::session_lock::Held> = None;
+    let mut tried_hold = !opts.locked || opts.session;
 
     loop {
         if greeter_ui::term::requested() {
@@ -409,6 +414,13 @@ fn event_loop(
         }
         put(conn, win.id, win.gc, win.depth, cur_w, cur_h, &buf, win.max_bytes)?;
         conn.flush()?;
+        if !tried_hold {
+            tried_hold = true;
+            _shown_hold = greeter_ui::session_lock::hold().unwrap_or_else(|e| {
+                eprintln!("retrobox-greeter: {e}");
+                None
+            });
+        }
         if !ready {
             // A round trip: the server has drawn what was sent before it answers.
             conn.get_input_focus()?.reply()?;

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""A logind, just enough for retrobox-power-manager, on a private bus (see tests/power-manager.sh).
+"""A logind and a LightDM, just enough for retrobox-power-manager, on a private bus (see
+tests/power-manager.sh).
 
 What retrobox-power-manager calls, and what comes back:
   login1.Manager      GetSessionByPID, ListInhibitors (the list is read from $FAKE_DIR/inhibitors.json
                       on every call), Inhibit (a pipe: it is "released" when the client closes it),
                       signal PrepareForSleep
   login1.Session      property Active, SetLockedHint(b), SetIdleHint(b), signals Lock and Unlock
+  DisplayManager.Session  Lock(): recorded as DMLOCK; the session stops being active a moment
+                      later, as when LightDM's greeter comes up on its VT (SetActive(true) is the
+                      unlock)
 What the test says to it (org.test.Control on org.freedesktop.login1):
   PrepareForSleep(b), LogindLock(), LogindUnlock(), SetActive(b)
 Everything that happens is appended to $FAKE_DIR/log, one word per line.
@@ -17,6 +21,7 @@ from gi.repository import GLib
 
 DIR = os.environ["FAKE_DIR"]
 SESSION = "/org/freedesktop/login1/session/_31"
+DM_SESSION = "/org/freedesktop/DisplayManager/Session0"
 state = {"active": True}
 
 
@@ -91,6 +96,18 @@ class Session(dbus.service.Object):
         pass
 
 
+class DmSession(dbus.service.Object):
+    @dbus.service.method("org.freedesktop.DisplayManager.Session", in_signature="", out_signature="")
+    def Lock(self):
+        log("DMLOCK")
+        GLib.timeout_add(int(os.environ.get("FAKE_GREETER_MS", "300")), self._greeter_up)
+
+    def _greeter_up(self):
+        state["active"] = False
+        log("greeter-up")
+        return False
+
+
 class Control(dbus.service.Object):
     def __init__(self, bus, path, manager, session):
         super().__init__(bus, path)
@@ -120,10 +137,11 @@ class Control(dbus.service.Object):
 def main():
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()  # DBUS_SYSTEM_BUS_ADDRESS points at the private bus
-    name = dbus.service.BusName("org.freedesktop.login1", bus)
+    names = [dbus.service.BusName(n, bus) for n in ("org.freedesktop.login1", "org.freedesktop.DisplayManager")]
     manager = Manager(bus, "/org/freedesktop/login1")
     session = Session(bus, SESSION)
     Control(bus, "/org/test/Control", manager, session)
+    DmSession(bus, DM_SESSION)
     open(os.path.join(DIR, "ready"), "w").close()
     GLib.MainLoop().run()
 

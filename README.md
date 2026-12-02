@@ -4,12 +4,13 @@ A press-A-to-continue greeter, lock screen and power manager in the style of the
 and of [retrobox-overlay](https://github.com/RetroboxProject/retrobox-overlay): a plain background,
 the time, the battery and the network. No password. Three programs:
 
-- **`retrobox-greeter`** as LightDM's greeter: "Press A to continue" logs in.
+- **`retrobox-greeter`** as LightDM's greeter: "Press A to continue" logs in, and with LightDM's
+  `lock-screen` hint it is the lock screen of the sessions LightDM started (X11 or Wayland), on its own VT.
 - **`retrobox-greeter --session`**: the lock screen of a running session, drawn in the session itself
   (a layer-shell surface under Wayland, an override-redirect window that takes the keyboard and the
   pointer under X11), so it is on screen in a fraction of a second. No LightDM needed.
-- **`retrobox-power-manager`**: turns the screen off when idle, and puts the lock screen up before a
-  suspend and when idle.
+- **`retrobox-power-manager`**: turns the screen off when idle, and puts one of the two lock screens up
+  before a suspend and when idle.
 
 **Status:** all three work and are tested in CI (the lock screen under Xvfb, the power manager against a
 fake logind with the real lock screen); the Wayland lock screen is tried by hand under labwc. The LightDM
@@ -75,11 +76,19 @@ component's session step, `session.d/70-retrobox-power-manager` (installed in
 start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs the same step. One runs at a time; its log is
 `~/.local/state/retrobox/logs/power-manager.log`.
 
+- **Which lock screen** (`lock_with`): `greeter` is LightDM's (this greeter with the `lock-screen` hint,
+  on its own VT and X server: the session behind is left alone, which also hides whatever the session's
+  compositor does across a suspend), only in a session LightDM started, X11 or Wayland (LightDM runs
+  Wayland sessions too; its greeter stays on X). `session` is `retrobox-greeter --session`, drawn in the
+  session itself: on screen in a fraction of a second, and the only one without LightDM. `auto`, the
+  default, takes the greeter when LightDM started the session (`XDG_SESSION_PATH` is set), else the
+  in-session one.
 - **Before a suspend** (`lock_on_suspend`): it holds a logind *delay* inhibitor on sleep. When the system
-  is about to suspend it starts the lock screen and lets the suspend go on as soon as the lock screen says it
-  is on screen (it waits 2 s at most). The lock screen covers the second or two the kernel still takes to
+  is about to suspend it puts the lock screen up and lets the suspend go on as soon as it is on screen: the
+  in-session one says so (it waits 2 s at most), LightDM's greeter is up once our session stops being the
+  active one (5 s at most). The lock screen covers the second or two the kernel still takes to
   suspend, and it is what the resume shows. logind only waits `InhibitDelayMaxSec` for it: the package
-  installs `/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf` (3 s; the last drop-in wins, so it
+  installs `/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf` (6 s; the last drop-in wins, so it
   overrides nx-debian's 250 ms), which applies after a reboot. A suspend never waits longer than the lock
   screen takes.
 - **Screen off** (`screen_off`, minutes, default 5, `0` = never): the backlight's `bl_power` when the user may
@@ -92,20 +101,23 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
 - **What stops both:** an `idle` inhibitor of the user in logind (retrobox-core holds one while a game runs),
   or one taken through **org.freedesktop.ScreenSaver** (`Inhibit`), which it serves on the session bus when no
   desktop does: video players and browsers use it. An inhibitor whose client leaves the bus is dropped.
-- **logind:** `loginctl lock-session` locks, `loginctl unlock-session` unlocks, and the session's
+- **logind:** `loginctl lock-session` locks, `loginctl unlock-session` unlocks the in-session lock screen,
+  and the session's
   `LockedHint` follows the lock screen.
 - `retrobox-power-manager --now` puts the lock screen up at once; `--status` prints what it sees every second
   (input, inhibitors, lock), and changes nothing.
 
 ## The lock screen
 
+LightDM's (the greeter with the `lock-screen` hint) and the in-session one look and work the same. Both
+hold the lock file below while they are up; LightDM's takes it once its first frame is on screen.
+
 `retrobox-greeter --session`, started by the power manager. It holds `$XDG_RUNTIME_DIR/retrobox/lockscreen.lock`
 (an exclusive `flock`, with its pid in it) while it is up: one at a time, and anyone can ask whether the
 session is locked with `flock -n -s FILE true`, which fails while it is. It prints `ready` once it is on screen
 and exits with 0 when unlocked or stopped (SIGTERM). Under Wayland it is a layer-shell surface on the overlay
 layer of every output, with the keyboard to itself; a layer surface rather than ext-session-lock, because with
-no password a lock screen that crashes must take the lock with it. LightDM still has one, with its
-`lock-screen` hint (`dm-tool lock`): it looks and works the same.
+no password a lock screen that crashes must take the lock with it.
 
 It shows the time and the status, and **does not say how to unlock**:
 

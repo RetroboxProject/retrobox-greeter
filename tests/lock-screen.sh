@@ -24,7 +24,11 @@ trap cleanup EXIT
 export DISPLAY="${DISP}"
 for _ in $(seq 1 50); do xdotool getdisplaygeometry > /dev/null 2>&1 && break; sleep 0.1; done
 
-mkdir -p "${tmp}/bl/panel"
+mkdir -p "${tmp}/bl/panel" "${tmp}/run"
+export XDG_RUNTIME_DIR="${tmp}/run"
+lockfile="${tmp}/run/retrobox/lockscreen.lock"
+# held: the lock screen's lock file is held (nx-debian's sleep hook asks the same way)
+held() { [ -e "${lockfile}" ] && ! flock -n -s "${lockfile}" true; }
 power() { tr -d '\n' < "${tmp}/bl/panel/bl_power"; }
 
 cat > "${tmp}/greeter.ini" << EOS
@@ -69,10 +73,16 @@ not() { ! "$@"; }
 
 # --- the run of presses
 start --locked
+check "LightDM's lock screen holds the lock file once it is on screen" held
 key Return; sleep 0.2; key Return; sleep 0.2; key Return
 check "three presses of the same key unlock (and say so)" exited 3
 check "...printing unlock" grep -q '^unlock$' "${tmp}/out"
 wait "${GP}" 2> /dev/null; check "...and exit with 0" test $? -eq 0
+check "...letting the lock file go" not held
+
+start
+check "the login screen does not take it" not held
+stop
 
 EXTRA="lock_screen_off = 0" start --locked
 key Return; sleep 0.2; key Return; sleep 0.6
