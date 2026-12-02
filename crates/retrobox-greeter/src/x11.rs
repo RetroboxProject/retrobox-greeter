@@ -2,11 +2,9 @@
 //! thing is an override-redirect window over the whole screen (`--fullscreen`);
 //! without it, a normal window of the given size, to try it under Xephyr or a WM.
 
-use crate::{
-    keys::{Keys, RawKey},
-    screen::Screen,
-};
+use crate::keys::{Keys, RawKey};
 use greeter_ui::{
+    backlight::Backlight,
     lock::{Effect, Fade, Input, LockUi},
     pads::{is_confirm, Pads},
     suspended_total, Config, Renderer, Status, View,
@@ -57,6 +55,9 @@ pub struct Opts {
     pub locked: bool,
     /// Error to show from the start (`--error`, to see how it looks).
     pub error: Option<String>,
+    /// Locks the session it runs in (`--session`): the window takes the keyboard and the pointer
+    /// and stays above everything, and `ready` is printed once the first frame is on screen.
+    pub session: bool,
 }
 
 /// Ignore further confirms for this long after a failed try, so a held or mashed A does not
@@ -101,7 +102,8 @@ pub fn run(
                 | EventMask::BUTTON_PRESS
                 | EventMask::BUTTON_RELEASE
                 | EventMask::POINTER_MOTION
-                | EventMask::STRUCTURE_NOTIFY,
+                | EventMask::STRUCTURE_NOTIFY
+                | EventMask::VISIBILITY_CHANGE,
         );
     if fullscreen {
         aux = aux.override_redirect(1);
@@ -134,13 +136,14 @@ pub fn run(
     }
     conn.flush()?;
 
+
     let max_bytes = conn.maximum_request_bytes().saturating_sub(64);
     let pix = Pixmap::new(w, h).ok_or("bad size")?;
     let buf = vec![0u8; (w * h * 4) as usize];
     let win = Win { id: win, gc, depth: screen.root_depth, max_bytes, delete };
 
     // Whatever happens, the console is not left dark.
-    let mut dark = Dark { screen: Screen::new(), dpms: false };
+    let mut dark = Dark { screen: Backlight::new(), dpms: false };
     dark.screen.force_on(); // an earlier greeter may have died with it off
     greeter_ui::term::install();
     let result = event_loop(&conn, &win, cfg, renderer, opts, on_confirm, &mut dark, pix, buf);
@@ -158,7 +161,7 @@ struct Win {
 
 /// The screen turned off by the greeter: by the backlight if it can, else by DPMS.
 struct Dark {
-    screen: Screen,
+    screen: Backlight,
     dpms: bool,
 }
 
@@ -176,6 +179,47 @@ impl Dark {
             self.dpms = false;
         }
     }
+}
+
+/// Takes the keyboard and the pointer for the lock window. True when both are ours.
+fn grab_input(conn: &RustConnection, win: u32) -> bool {
+    use x11rb::protocol::xproto::{GrabMode, GrabStatus};
+    let kb = conn
+        .grab_keyboard(false, win, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.status == GrabStatus::SUCCESS);
+    let mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+    let ptr = conn
+        .grab_pointer(false, win, mask, GrabMode::ASYNC, GrabMode::ASYNC, win, x11rb::NONE, x11rb::CURRENT_TIME)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.status == GrabStatus::SUCCESS);
+    if !(kb && ptr) {
+        eprintln!("retrobox-greeter: the keyboard or the pointer is held by someone else: trying again");
+    }
+    kb && ptr
+}
+
+/// To the top of the stack, above whatever came up meanwhile.
+fn raise(conn: &RustConnection, win: u32) {
+    use x11rb::protocol::xproto::{ConfigureWindowAux, StackMode};
+    let _ = conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+    let _ = conn.flush();
+}
+
+/// `ready` on stdout: the lock screen is on screen (the power manager lets the suspend go on).
+pub fn say_ready() {
+    say("ready");
+}
+
+/// A line on stdout. No one may be reading any more (`retrobox-power-manager --now` exits once the
+/// lock screen is up): that is not an error, and above all not a panic.
+pub fn say(line: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
 }
 
 /// X's DPMS. The Switch's X driver ignores it, which is why the backlight comes first.
@@ -213,6 +257,12 @@ fn event_loop(
     let mut lock = opts.locked.then(|| LockUi::new(cfg, cur_w, cur_h, start));
     let mut login_fade = Fade::new(cfg.fade_ms);
     let mut slept = suspended_total();
+    // In-session lock: the rest of the session stays behind and nothing of it may be reached.
+    // Whether the keyboard and the pointer are ours yet (a window manager's menu
+    // may hold them for a moment), whether `ready` was said, when the window was last raised.
+    let mut grabbed = !opts.session || grab_input(conn, win.id);
+    let mut ready = !opts.session;
+    let mut last_raise = Instant::now();
 
     loop {
         if greeter_ui::term::requested() {
@@ -234,6 +284,7 @@ fn event_loop(
                 } else {
                     Input::Activity
                 }),
+                Event::VisibilityNotify(_) if opts.session => raise(conn, win.id),
                 Event::ClientMessage(m) if opts.closable && m.data.as_data32()[0] == win.delete => return Ok(false),
                 Event::ConfigureNotify(c) => {
                     let (nw, nh) = (u32::from(c.width), u32::from(c.height));
@@ -244,6 +295,17 @@ fn event_loop(
                     }
                 }
                 _ => {}
+            }
+        }
+
+        if opts.session {
+            if !grabbed {
+                grabbed = grab_input(conn, win.id);
+            }
+            // Something else override-redirect (a notification, the overlay) may have come up.
+            if last_raise.elapsed() >= Duration::from_secs(1) {
+                raise(conn, win.id);
+                last_raise = Instant::now();
             }
         }
 
@@ -347,6 +409,12 @@ fn event_loop(
         }
         put(conn, win.id, win.gc, win.depth, cur_w, cur_h, &buf, win.max_bytes)?;
         conn.flush()?;
+        if !ready {
+            // A round trip: the server has drawn what was sent before it answers.
+            conn.get_input_focus()?.reply()?;
+            say_ready();
+            ready = true;
+        }
         std::thread::sleep(Duration::from_millis(33));
     }
 }

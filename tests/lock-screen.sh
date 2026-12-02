@@ -105,8 +105,17 @@ sleep 1.0
 check "a short drag does not unlock" alive
 xdotool mousemove 640 500 click 1; sleep 0.8
 check "a click does not unlock" alive
-xdotool mousemove 640 560 mousedown 1 mousemove 640 520 mousemove 640 260 mouseup 1
-check "one swipe of a quarter of the screen does" exited 3
+xdotool mousemove 300 500 mousedown 1 mousemove 400 500 mousemove 700 500
+sleep 0.6
+check "past a quarter of the screen's width, still held: not yet" alive
+xdotool mouseup 1
+check "...let go there: unlocks" exited 3
+stop
+
+start --locked
+xdotool mousemove 300 500 mousedown 1 mousemove 500 500 mousemove 750 500 mousemove 450 500 mouseup 1
+sleep 1.0
+check "past it and back under it before letting go: still locked" alive
 stop
 
 # --- the screen off and back on

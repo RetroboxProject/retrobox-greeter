@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Retrobox power manager
+Comment=Turns the screen off when idle and puts the lock screen up before a suspend
+Exec=/etc/retrobox/session.d/70-retrobox-power-manager
+NoDisplay=true
+X-GNOME-Autostart-Phase=Initialization

@@ -1,0 +1,447 @@
+//! retrobox-power-manager: the screen and the lock screen of a Retrobox session.
+//!
+//! Runs inside the user's session (Openbox's session.d, `/etc/xdg/autostart`, or labwc's
+//! autostart), under X11 or Wayland, with or without LightDM:
+//!
+//! - **Before a suspend** it puts the lock screen up in this session (`retrobox-greeter
+//!   --session`) and lets the suspend go on once it is on screen: it covers the second or two the
+//!   kernel takes to suspend, and it is what the resume shows (`lock_on_suspend`). It holds a
+//!   logind delay inhibitor for that.
+//! - **After `screen_off` minutes without input** it turns the screen off (the backlight, X's
+//!   DPMS or `wlopm`); the first input turns it on.
+//! - **After `idle_lock` seconds without input** it locks.
+//! - Neither counts while an `idle` inhibitor of the user is held in logind (retrobox-core holds
+//!   one while a game runs) or through org.freedesktop.ScreenSaver, which it serves on the
+//!   session bus when no desktop does (video players, browsers).
+//! - `loginctl lock-session` locks and `loginctl unlock-session` unlocks; it keeps logind's
+//!   `LockedHint` and `IdleHint` of the session up to date.
+//!
+//! Input is every device in /dev/input (keyboards, mice, touchscreens, gamepads; the user must be
+//! in `input`), and X's idle time under X11.
+//!
+//! `retrobox-power-manager --now` locks right away. `--status` prints what it sees every second.
+
+mod idle;
+mod logic;
+mod screen;
+mod screensaver;
+mod sources;
+
+use greeter_ui::{activity::Activity, session_lock, Config};
+use idle::{idle_inhibited, IdleWatch, Inhibitor, Sample, Screen, ScreenOffWatch};
+use logic::{Backend, Locker};
+use screen::Blanker;
+use screensaver::Shared;
+use sources::{shortest, XIdle};
+use std::{
+    io::{BufRead, BufReader},
+    os::unix::{fs::MetadataExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
+    sync::{mpsc, Arc, Mutex, MutexGuard},
+    thread,
+    time::{Duration, Instant},
+};
+use zbus::{
+    blocking::{Connection, Proxy},
+    zvariant::{ObjectPath, OwnedFd, OwnedObjectPath},
+};
+
+const USAGE: &str = "usage: retrobox-power-manager [--now | --status] [--config FILE]\n  (no argument)  lock before suspends and when idle, turn the screen off when idle\n  --now          put the lock screen up now and exit\n  --status       print what it sees every second (changes nothing)";
+
+const ME: &str = "retrobox-power-manager";
+const LOGIN1: &str = "org.freedesktop.login1";
+const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
+const LOGIN1_SESSION: &str = "org.freedesktop.login1.Session";
+/// How long a suspend waits for the lock screen to be on screen. The drop-in the package installs
+/// (50-retrobox-power-manager.conf) gives logind's InhibitDelayMaxSec a little more.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// logind, on the system bus.
+#[derive(Clone)]
+struct Logind {
+    conn: Connection,
+    /// Our session, when logind knows it (it does not for a process started from cron, say).
+    session: Option<OwnedObjectPath>,
+}
+
+impl Logind {
+    fn connect() -> Result<Self, String> {
+        let conn = Connection::system().map_err(|e| format!("system bus: {e}"))?;
+        let manager = Proxy::new(&conn, LOGIN1, "/org/freedesktop/login1", LOGIN1_MANAGER).map_err(|e| e.to_string())?;
+        // By PID rather than XDG_SESSION_ID: it is also right when started by hand from ssh/tty.
+        let session = match manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id())) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("{ME}: logind does not know this process' session ({e}): no lock-session, no hints");
+                None
+            }
+        };
+        Ok(Self { conn, session })
+    }
+
+    fn manager(&self) -> Result<Proxy<'_>, String> {
+        Proxy::new(&self.conn, LOGIN1, "/org/freedesktop/login1", LOGIN1_MANAGER).map_err(|e| e.to_string())
+    }
+
+    fn session(&self) -> Option<Proxy<'_>> {
+        let path = self.session.as_ref()?;
+        Proxy::new(&self.conn, LOGIN1, ObjectPath::from(path), LOGIN1_SESSION).ok()
+    }
+
+    /// Is an `idle` inhibitor of this user held (retrobox-core's, while a game runs)?
+    fn idle_inhibited(&self, uid: u32) -> Result<bool, String> {
+        let list: Vec<Inhibitor> = self.manager()?.call("ListInhibitors", &()).map_err(|e| e.to_string())?;
+        Ok(idle_inhibited(&list, uid, std::process::id()))
+    }
+
+    /// Our session is the one on screen (not another VT, not LightDM's greeter). Unknown: yes.
+    fn active(&self) -> bool {
+        self.session().is_none_or(|p| p.get_property::<bool>("Active").unwrap_or(true))
+    }
+
+    fn hint(&self, method: &str, value: bool) {
+        if let Some(p) = self.session() {
+            if let Err(e) = p.call::<_, _, ()>(method, &(value)) {
+                eprintln!("{ME}: {method}: {e}");
+            }
+        }
+    }
+}
+
+/// Puts `retrobox-greeter --session` up.
+struct Spawner {
+    logind: Option<Logind>,
+    greeter: PathBuf,
+    config: Option<PathBuf>,
+}
+
+impl Spawner {
+    fn new(logind: Option<Logind>, config: Option<PathBuf>) -> Self {
+        Self { logind, greeter: greeter_path(), config }
+    }
+}
+
+/// `RETROBOX_GREETER`, else next to this program, else from the PATH.
+fn greeter_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("RETROBOX_GREETER") {
+        return p.into();
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("retrobox-greeter")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("retrobox-greeter"))
+}
+
+impl Backend for Spawner {
+    type Inhibitor = OwnedFd;
+
+    fn inhibit(&mut self) -> Result<OwnedFd, String> {
+        let logind = self.logind.as_ref().ok_or("no logind")?;
+        logind
+            .manager()?
+            .call("Inhibit", &("sleep", "Retrobox", "Put the lock screen up before suspending", "delay"))
+            .map_err(|e| e.to_string())
+    }
+
+    fn locked(&mut self) -> bool {
+        session_lock::is_locked()
+    }
+
+    fn lock(&mut self, wait: Duration) -> Result<bool, String> {
+        let mut cmd = Command::new(&self.greeter);
+        cmd.arg("--session").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        if let Some(c) = &self.config {
+            cmd.arg("--config").arg(c);
+        }
+        // Its own process group: a Ctrl+C meant for `--now` in a terminal does not unlock.
+        cmd.process_group(0);
+        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", self.greeter.display()))?;
+        let out = child.stdout.take().ok_or("no stdout")?;
+        let (tx, rx) = mpsc::channel();
+        // Reads what it says, and reaps it when it ends.
+        let _ = thread::Builder::new().name("lock-screen".into()).spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+            let _ = child.wait();
+        });
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(line) if line == "ready" => return Ok(true),
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(false),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("the lock screen ended at once (see its messages above)".into()),
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut now = false;
+    let mut status = false;
+    let mut config = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--now" => now = true,
+            "--status" => status = true,
+            "--config" => match args.next() {
+                Some(f) => config = Some(PathBuf::from(f)),
+                None => return usage("--config needs a file"),
+            },
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            other => return usage(&format!("unknown argument: {other}")),
+        }
+    }
+
+    let cfg = Config::load(config.as_deref());
+    if status {
+        return watch_status(&cfg);
+    }
+    if now {
+        let mut l = Locker::new(Spawner::new(None, config), false, PATIENCE);
+        return match l.lock_now() {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{ME}: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if !cfg.lock_on_suspend && cfg.idle_lock == 0 && cfg.screen_off == 0 && std::env::var_os("RETROBOX_SCREEN_OFF_SECONDS").is_none() {
+        eprintln!("{ME}: lock_on_suspend = no, idle_lock = 0 and screen_off = 0: nothing to do");
+        return ExitCode::SUCCESS;
+    }
+    run(&cfg, config.as_deref())
+}
+
+fn run(cfg: &Config, config: Option<&Path>) -> ExitCode {
+    let logind = match Logind::connect() {
+        Ok(l) => Some(l),
+        Err(e) => {
+            eprintln!("{ME}: {e}: no lock before suspends, and games' idle inhibitors are not seen");
+            None
+        }
+    };
+
+    // Subscribe before taking the inhibitor, so no suspend slips between the two.
+    let sleep = if cfg.lock_on_suspend {
+        logind.as_ref().and_then(|l| l.manager().ok()?.receive_signal("PrepareForSleep").ok())
+    } else {
+        None
+    };
+    let mut l = Locker::new(Spawner::new(logind.clone(), config.map(Path::to_path_buf)), sleep.is_some(), PATIENCE);
+    l.start();
+    let locker = Arc::new(Mutex::new(l));
+
+    if let Some(sleep) = sleep {
+        let locker = locker.clone();
+        spawn("sleep", move || {
+            for msg in sleep {
+                match msg.body().deserialize::<bool>() {
+                    Ok(going) => grab(&locker).prepare_for_sleep(going),
+                    Err(e) => eprintln!("{ME}: odd PrepareForSleep: {e}"),
+                }
+            }
+        });
+    }
+
+    // `loginctl lock-session` / `unlock-session`.
+    if let Some(session) = logind.as_ref().and_then(Logind::session) {
+        if let Ok(sig) = session.receive_signal("Lock") {
+            let locker = locker.clone();
+            spawn("lock-signal", move || {
+                for _ in sig {
+                    eprintln!("{ME}: logind asked to lock the session");
+                    log_lock(grab(&locker).lock_now());
+                }
+            });
+        }
+        if let Ok(sig) = session.receive_signal("Unlock") {
+            let _ = thread::Builder::new().name("unlock-signal".into()).spawn(move || {
+                for _ in sig {
+                    eprintln!("{ME}: logind asked to unlock the session");
+                    unlock();
+                }
+            });
+        }
+    }
+
+    // org.freedesktop.ScreenSaver, for video players and browsers.
+    let shared = Arc::new(Shared::default());
+    let _screensaver = {
+        let locker = locker.clone();
+        screensaver::serve(
+            shared.clone(),
+            move || {
+                log_lock(grab(&locker).lock_now());
+                true
+            },
+            session_lock::is_locked,
+        )
+    };
+
+    eprintln!(
+        "{ME}: waiting (lock on suspend: {}, idle lock: {}, screen off: {})",
+        if grab(&locker).holds_suspend() { "on" } else { "off" },
+        if cfg.idle_lock > 0 { format!("{} s", cfg.idle_lock) } else { "off".into() },
+        if cfg.screen_off > 0 { format!("{} min", cfg.screen_off) } else { "off".into() },
+    );
+    idle_loop(cfg, logind.as_ref(), &locker, &shared);
+    ExitCode::SUCCESS
+}
+
+/// Stops the lock screen that is up (`loginctl unlock-session`): it exits as unlocked.
+fn unlock() {
+    if let Some(pid) = session_lock::holder() {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGTERM);
+    }
+}
+
+/// A watcher that ends is the end of the program: the bus went away, and a lock that silently
+/// stopped working is worse than one that is restarted with the session.
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    let n = name.to_string();
+    let _ = thread::Builder::new().name(name.into()).spawn(move || {
+        f();
+        eprintln!("{ME}: the {n} watcher ended (the system bus closed)");
+        std::process::exit(1);
+    });
+}
+
+fn grab(locker: &Arc<Mutex<Locker<Spawner>>>) -> MutexGuard<'_, Locker<Spawner>> {
+    locker.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn log_lock(r: Result<bool, String>) {
+    if let Err(e) = r {
+        eprintln!("{ME}: cannot lock: {e}");
+    }
+}
+
+fn own_uid() -> u32 {
+    std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
+}
+
+fn idle_loop(cfg: &Config, logind: Option<&Logind>, locker: &Arc<Mutex<Locker<Spawner>>>, shared: &Shared) {
+    let start = Instant::now();
+    let uid = own_uid();
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    let x = if wayland { None } else { XIdle::connect() };
+    let mut input = Activity::new(start);
+    let mut lock_watch = IdleWatch::new(Duration::from_secs(u64::from(cfg.idle_lock)), start);
+    // RETROBOX_SCREEN_OFF_SECONDS: the same in seconds, for the tests.
+    let screen_off = std::env::var("RETROBOX_SCREEN_OFF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::from(cfg.screen_off) * 60);
+    let mut screen_watch = ScreenOffWatch::new(Duration::from_secs(screen_off), start);
+    let mut blanker = Blanker::new();
+    let mut was_locked = false;
+    let mut warned = false;
+    loop {
+        thread::sleep(if screen_watch.dark() { Duration::from_millis(150) } else { Duration::from_secs(1) });
+        let now = Instant::now();
+
+        let locked = session_lock::is_locked();
+        if locked != was_locked {
+            if let Some(l) = logind {
+                l.hint("SetLockedHint", locked);
+            }
+            *shared.locked_since.lock().unwrap_or_else(|e| e.into_inner()) = locked.then_some(now);
+            if !locked {
+                // Unlocked: the idle time starts here (the lock screen had the pads to itself).
+                input.touch(now);
+            }
+            was_locked = locked;
+        }
+        if shared.take_activity() {
+            input.touch(now);
+        }
+
+        let devices = input.idle(now);
+        if devices.is_none() && !warned {
+            eprintln!("{ME}: cannot read /dev/input (is the user in the `input` group?): the gamepads are not seen, so the screen is never turned off and the idle lock is off");
+            warned = true;
+        }
+        // The pads must be readable: else someone playing with one would be taken for idleness.
+        let Some(idle) = devices.and_then(|d| shortest(x.as_ref().and_then(XIdle::idle), Some(d))) else {
+            continue;
+        };
+        let inhibited = shared.inhibited()
+            || logind.map_or(Ok(false), |l| l.idle_inhibited(uid)).unwrap_or_else(|e| {
+                eprintln!("{ME}: cannot list the inhibitors ({e}): leaving the screen alone");
+                true
+            });
+        let on_screen = !locked && logind.is_none_or(Logind::active);
+        let sample = Sample { idle, inhibited, on_screen };
+
+        match screen_watch.tick(sample, now) {
+            Some(Screen::Off) => {
+                eprintln!("{ME}: idle for {} s: the screen goes off", idle.as_secs());
+                if !blanker.off() {
+                    eprintln!("{ME}: no way to turn the screen off (no writable backlight, no DPMS, no wlopm)");
+                }
+                if let Some(l) = logind {
+                    l.hint("SetIdleHint", true);
+                }
+            }
+            Some(Screen::On) => {
+                blanker.on();
+                if let Some(l) = logind {
+                    l.hint("SetIdleHint", false);
+                }
+            }
+            None => {}
+        }
+        if lock_watch.tick(sample, now) {
+            eprintln!("{ME}: idle for {} s: locking", idle.as_secs());
+            log_lock(grab(locker).lock_now());
+        }
+    }
+}
+
+/// `--status`: what it sees, every second. It changes nothing.
+fn watch_status(cfg: &Config) -> ExitCode {
+    let start = Instant::now();
+    let uid = own_uid();
+    let x = XIdle::connect();
+    let mut input = Activity::new(start);
+    let logind = Logind::connect().ok();
+    println!(
+        "idle_lock = {} s, screen_off = {} min, lock_on_suspend = {}, lock screen: {}",
+        cfg.idle_lock,
+        cfg.screen_off,
+        cfg.lock_on_suspend,
+        greeter_path().display()
+    );
+    loop {
+        let now = Instant::now();
+        let secs = |d: Option<Duration>| d.map_or("?".to_string(), |d| format!("{:.1}s", d.as_secs_f32()));
+        let devices = input.idle(now);
+        let inhibited = logind.as_ref().map_or("? (no system bus)".to_string(), |l| match l.idle_inhibited(uid) {
+            Ok(b) => b.to_string(),
+            Err(e) => format!("? ({e})"),
+        });
+        println!(
+            "x={} input={} ({} devices{}) idle_inhibitor={} active={} locked={}",
+            secs(x.as_ref().and_then(XIdle::idle)),
+            secs(devices),
+            input.devices(),
+            if devices.is_none() { ", /dev/input NOT readable" } else { "" },
+            inhibited,
+            logind.as_ref().is_none_or(Logind::active),
+            session_lock::is_locked(),
+        );
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn usage(why: &str) -> ExitCode {
+    eprintln!("{ME}: {why}\n{USAGE}");
+    ExitCode::from(2)
+}

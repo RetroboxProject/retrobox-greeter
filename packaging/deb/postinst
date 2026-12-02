@@ -1,8 +1,15 @@
 #!/bin/sh
-# The greeter runs as `lightdm`: it reads the gamepads (group input) and turns the backlight off
-# (group video, which nx-debian's udev rule lets write bl_power). Groups apply to the next
-# greeter that starts, and LightDM starts a new one for every lock.
+# The login greeter runs as `lightdm`: it reads the gamepads (group input) and turns the backlight
+# off (group video, which nx-debian's udev rule lets write bl_power). Groups apply to the next
+# greeter that starts. (The lock screen and retrobox-power-manager run as the session's user, who
+# needs the same groups: Retrobox puts it in `input`.)
 set -e
+
+# retrobox-lock became retrobox-power-manager: its unchanged conffiles go away on upgrade.
+for f in /etc/xdg/autostart/retrobox-lock.desktop /etc/retrobox/session.d/70-retrobox-lock \
+    /etc/systemd/logind.conf.d/50-retrobox-lock.conf; do
+    dpkg-maintscript-helper rm_conffile "$f" @PRIOR@ retrobox-greeter -- "$@"
+done
 
 if [ "$1" = configure ] && getent passwd lightdm > /dev/null 2>&1; then
     for g in input video; do

@@ -17,6 +17,8 @@ pub enum Input {
     PointerDown(i32, i32),
     PointerMove(i32, i32),
     PointerUp,
+    /// The drag was taken away (a touch the compositor cancelled): dropped, it does not unlock.
+    PointerCancel,
     /// Something that is use but not a press: a stick, the pointer moving with nothing held.
     Activity,
 }
@@ -134,6 +136,10 @@ impl LockUi {
                 false
             }
             Input::PointerUp => self.swipe.up(),
+            Input::PointerCancel => {
+                self.swipe.cancel();
+                false
+            }
             Input::Activity => false,
         };
         if unlocked {

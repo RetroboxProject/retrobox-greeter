@@ -1,0 +1,12 @@
+[package]
+name = "retrobox-power-manager"
+description = "Screen off when idle, and the in-session lock screen (retrobox-greeter --session) on suspend and when idle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+greeter-ui = { path = "../greeter-ui" }
+zbus = "5"
+x11rb = { version = "0.13", features = ["screensaver", "dpms"] }
+nix = "0.23"

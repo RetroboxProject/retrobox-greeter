@@ -1,7 +1,6 @@
-//! Turning the screen off from the lock screen: the backlight's `bl_power` when the greeter's user
-//! may write it (group `video`, which nx-debian's udev rule grants), else the caller falls back to
-//! X's DPMS. The session no longer does it (the power button used to): the greeter owns the screen
-//! while it is locked.
+//! Turning the screen off and on: the backlight's `bl_power` when the user may write it (group
+//! `video`, which nx-debian's udev rule grants), else the caller falls back to X's DPMS or, under
+//! Wayland, to `wlopm` (wlr-output-power-management, which labwc speaks).
 
 use std::{
     fs::{self, OpenOptions},
@@ -11,13 +10,13 @@ use std::{
 
 pub const BACKLIGHT_DIR: &str = "/sys/class/backlight";
 
-pub struct Screen {
+pub struct Backlight {
     dir: PathBuf,
     /// The `bl_power` files this turned off.
     dark: Vec<PathBuf>,
 }
 
-impl Screen {
+impl Backlight {
     /// `RETROBOX_BACKLIGHT_DIR` replaces the sysfs directory, for the tests.
     pub fn new() -> Self {
         let dir = std::env::var_os("RETROBOX_BACKLIGHT_DIR").map_or_else(|| PathBuf::from(BACKLIGHT_DIR), PathBuf::from);
@@ -62,14 +61,31 @@ impl Screen {
         }
     }
 
-    #[cfg(test)]
     pub fn is_dark(&self) -> bool {
         !self.dark.is_empty()
     }
 }
 
+impl Default for Backlight {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `wlopm --off '*'` / `--on '*'`: every output of a wlroots compositor (labwc) off or on. False
+/// when `wlopm` is not installed or failed.
+pub fn wlopm(on: bool) -> bool {
+    std::process::Command::new("wlopm")
+        .args([if on { "--on" } else { "--off" }, "*"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Never leave the console dark behind.
-impl Drop for Screen {
+impl Drop for Backlight {
     fn drop(&mut self) {
         self.on();
     }
@@ -79,14 +95,14 @@ impl Drop for Screen {
 mod tests {
     use super::*;
 
-    fn fake(name: &str, lights: &[&str]) -> (PathBuf, Screen) {
+    fn fake(name: &str, lights: &[&str]) -> (PathBuf, Backlight) {
         let dir = std::env::temp_dir().join(format!("rg-bl-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for l in lights {
             fs::create_dir_all(dir.join(l)).unwrap();
             fs::write(dir.join(l).join("bl_power"), "0\n").unwrap();
         }
-        (dir.clone(), Screen { dir, dark: Vec::new() })
+        (dir.clone(), Backlight { dir, dark: Vec::new() })
     }
 
     fn power(dir: &PathBuf, l: &str) -> String {
@@ -113,7 +129,7 @@ mod tests {
         assert!(!s.is_dark());
         s.on(); // nothing to do, no panic
         let _ = fs::remove_dir_all(dir);
-        let mut missing = Screen { dir: PathBuf::from("/nonexistent/backlight"), dark: Vec::new() };
+        let mut missing = Backlight { dir: PathBuf::from("/nonexistent/backlight"), dark: Vec::new() };
         assert!(!missing.off());
     }
 

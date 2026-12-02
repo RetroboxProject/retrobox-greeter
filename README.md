@@ -1,17 +1,27 @@
 # retrobox-greeter
 
-A press-A-to-continue greeter / lock screen for LightDM in the style of the Switch's lock screen
+A press-A-to-continue greeter, lock screen and power manager in the style of the Switch's lock screen
 and of [retrobox-overlay](https://github.com/RetroboxProject/retrobox-overlay): a plain background,
-the time, the battery and the network, and a "Press A to continue" line. No password.
+the time, the battery and the network. No password. Three programs:
 
-**Status:** the screen, an X11 window, gamepad input (A / Start, through evdev) and LightDM's greeter
-protocol exist, and the `.deb` packages are built by CI. The protocol side is tested against a fake
-daemon, not yet against a real LightDM.
+- **`retrobox-greeter`** as LightDM's greeter: "Press A to continue" logs in.
+- **`retrobox-greeter --session`**: the lock screen of a running session, drawn in the session itself
+  (a layer-shell surface under Wayland, an override-redirect window that takes the keyboard and the
+  pointer under X11), so it is on screen in a fraction of a second. No LightDM needed.
+- **`retrobox-power-manager`**: turns the screen off when idle, and puts the lock screen up before a
+  suspend and when idle.
+
+**Status:** all three work and are tested in CI (the lock screen under Xvfb, the power manager against a
+fake logind with the real lock screen); the Wayland lock screen is tried by hand under labwc. The LightDM
+protocol is tested against a fake daemon, not yet against a real LightDM.
 
 ## Layout
 
-- `crates/greeter-ui`: drawing (tiny-skia + fontdue), sysfs status, `greeter.ini`. No windowing.
-- `crates/retrobox-greeter`: the binary: the X11 window (`x11.rs`), gamepads (`input.rs`) and the LightDM protocol (`lightdm.rs`).
+- `crates/greeter-ui`: drawing (tiny-skia + fontdue), sysfs status, `greeter.ini`, the lock screen's rules
+  (`lock.rs`, `gesture.rs`), gamepads, input activity, the backlight and the lock file. No windowing.
+- `crates/retrobox-greeter`: the X11 window (`x11.rs`), the Wayland layer surface (`wayland.rs`) and the
+  LightDM protocol (`lightdm.rs`).
+- `crates/retrobox-power-manager`: logind, idleness, the screen off, org.freedesktop.ScreenSaver.
 
 ## Trying it (no LightDM, no Switch needed)
 
@@ -21,6 +31,8 @@ cargo run -p retrobox-greeter -- --png /tmp/l.png --preview --locked --error "Se
 cargo run -p retrobox-greeter -- --demo                               # a window; Enter/Space = A, Esc = quit
 cargo run -p retrobox-greeter -- --demo --fullscreen                  # override-redirect over the whole screen (what the greeter does)
 cargo run -p retrobox-greeter -- --demo --size 1280x720 --config data/greeter.ini
+cargo run -p retrobox-greeter -- --session                            # lock this session (X11 or Wayland): three Enters unlock
+cargo run -p retrobox-power-manager -- --status                       # what the power manager sees, every second
 ```
 
 Under Wayland (labwc) `--demo` runs through XWayland. For `--fullscreen`, use Xephyr so it
@@ -51,59 +63,62 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
   `lightdm --test-mode --debug`.
 - The greeter is not resettable, so on a lock LightDM starts a fresh one.
 
-## Locking before a suspend (`retrobox-lock`)
+## The power manager (`retrobox-power-manager`)
 
-`retrobox-lock` holds a logind *delay* inhibitor on sleep. When the system is about to suspend it asks
-LightDM to lock the session, waits for the greeter to be on screen and lets the suspend go on; after the
-resume the greeter is what you see, and A takes you back to the session that was open.
+It runs in the user's session, under X11 or Wayland, with or without LightDM.
+`retrobox-openbox-session` starts it through `/etc/retrobox/session.d/70-retrobox-power-manager`; under
+labwc, call that same script from the autostart; desktop sessions start it through
+`/etc/xdg/autostart/retrobox-power-manager.desktop`. One runs at a time; its log is
+`~/.local/state/retrobox/logs/power-manager.log`.
 
-- **It must run inside the LightDM session.** LightDM puts `XDG_SESSION_PATH` and `XDG_SEAT_PATH` in the
-  environment of the sessions it starts, and `retrobox-lock` needs them. From ssh or a tty it says so and
-  exits. `retrobox-openbox-session` starts it through `/etc/retrobox/session.d/70-retrobox-lock`, and only
-  when LightDM is set to use this greeter (`greeter-session=retrobox-greeter`): locking into any other
-  greeter would leave the console asking for a password. (The session does not read `/etc/xdg/autostart`;
-  desktop sessions such as XFCE do, with `/etc/xdg/autostart/retrobox-lock.desktop`.)
-- **logind must wait long enough.** A delay inhibitor only holds the suspend for `InhibitDelayMaxSec`
-  (5 s by default; some images set much less, nx-debian's 250 ms among them), and the greeter needs
-  seconds to come up. The package installs `/etc/systemd/logind.conf.d/50-retrobox-lock.conf` (6 s; the
-  last drop-in wins, so it overrides an earlier one) and it applies after a reboot. Check with
-  `busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager InhibitDelayMaxUSec`
-  (`uint64 6000000`).
-- **Trying it from ssh:** take the variables from the session's own environment, e.g.
-  `eval "$(tr '\0' '\n' < /proc/$(pgrep -u "$USER" -x openbox)/environ | grep '^XDG_\(SESSION\|SEAT\)_PATH=' | sed 's/^/export /')"`,
-  then `retrobox-lock --now` locks at once, and `systemctl suspend` goes through the whole sequence.
-- **Idle lock:** after `idle_lock` seconds (default 300, `0` = off) without input it locks. Input is the X
-  server's idle time (keyboard, mouse, touch) and the gamepads, which X knows nothing about. It only counts
-  while nothing holds a blocking `idle` inhibitor of the user: retrobox-core holds one for as long as a game
-  runs and nothing in the menus, so this is EmulationStation only (a video in Kodi holds one as well).
-  After an unlock, or after a game quits, the count starts from zero. If `/dev/input` cannot be read
-  (the user is not in `input`) the idle lock turns itself off, because pads would never count.
-  `retrobox-lock --status` prints what it sees every second (and locks nothing), to check it on the console.
-- **logind's `lock-session`** (`loginctl lock-session`) locks too.
-- `lock_on_suspend = no` turns the lock before a suspend off.
+- **Before a suspend** (`lock_on_suspend`): it holds a logind *delay* inhibitor on sleep. When the system
+  is about to suspend it starts the lock screen and lets the suspend go on as soon as the lock screen says it
+  is on screen (it waits 2 s at most). The lock screen covers the second or two the kernel still takes to
+  suspend, and it is what the resume shows. logind only waits `InhibitDelayMaxSec` for it: the package
+  installs `/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf` (3 s; the last drop-in wins, so it
+  overrides nx-debian's 250 ms), which applies after a reboot. A suspend never waits longer than the lock
+  screen takes.
+- **Screen off** (`screen_off`, minutes, default 5, `0` = never): the backlight's `bl_power` when the user may
+  write it (group `video`), else X's DPMS, else `wlopm` under Wayland. The first input turns it on. logind's
+  `IdleHint` follows it.
+- **Idle lock** (`idle_lock`, seconds, default 300, `0` = never).
+- **What counts as input:** every device in `/dev/input` (keyboards, mice, touchscreens and gamepads; the
+  user must be in `input`, which Retrobox sees to), and X's idle time under X11. Without access to
+  `/dev/input` the screen off and the idle lock turn themselves off: a game played with a pad would look idle.
+- **What stops both:** an `idle` inhibitor of the user in logind (retrobox-core holds one while a game runs),
+  or one taken through **org.freedesktop.ScreenSaver** (`Inhibit`), which it serves on the session bus when no
+  desktop does: video players and browsers use it. An inhibitor whose client leaves the bus is dropped.
+- **logind:** `loginctl lock-session` locks, `loginctl unlock-session` unlocks, and the session's
+  `LockedHint` follows the lock screen.
+- `retrobox-power-manager --now` puts the lock screen up at once; `--status` prints what it sees every second
+  (input, inhibitors, lock), and changes nothing.
 
 ## The lock screen
 
-Reached by `retrobox-lock` (below); it is the same greeter, started by LightDM with the `lock-screen`
-hint. It shows the time and the status, and **does not say how to unlock**:
+`retrobox-greeter --session`, started by the power manager. It holds `$XDG_RUNTIME_DIR/retrobox/lockscreen.lock`
+(an exclusive `flock`, with its pid in it) while it is up: one at a time, and anyone can ask whether the
+session is locked with `flock -n -s FILE true`, which fails while it is. It prints `ready` once it is on screen
+and exits with 0 when unlocked or stopped (SIGTERM). Under Wayland it is a layer-shell surface on the overlay
+layer of every output, with the keyboard to itself; a layer surface rather than ext-session-lock, because with
+no password a lock screen that crashes must take the lock with it. LightDM still has one, with its
+`lock-screen` hint (`dm-tool lock`): it looks and works the same.
+
+It shows the time and the status, and **does not say how to unlock**:
 
 - **Unlock:** the same button, three times in a row (a gamepad's or the keyboard's: Switch-style), each
   within `unlock_window` seconds of the last; another button, or too long a pause, starts the count again;
-  a key held down is one press. Or one swipe of a finger or the mouse: a circle with a padlock appears where it went down and a ring fills
+  a key held down is one press. Dots show the count once the first press is in.
+- **Or a swipe** of a finger or the mouse: a circle with a padlock appears where it went down and a ring fills
   as it goes; past `swipe_distance` percent of the screen's longer side the padlock opens, and letting go there
-  unlocks. Coming back under it closes the padlock again, and letting go then does nothing. `--png --locked --swipe X0,Y0,X1,Y1`
-  draws it. Dots show the
-  count once the first press is in. `unlock_presses`, `unlock_window`, `swipe_distance` in `greeter.ini`.
-- **Fade:** it fades to black (`fade_ms`) before handing over to the session.
-- **Screen off:** `lock_screen_off` seconds after the last input the greeter turns the screen off, by the
-  backlight's `bl_power` (the package puts `lightdm` in `video`; X's DPMS is the fallback, which the Switch's
-  X driver ignores). The first input after that only turns it on. A resume turns it on too.
-  The greeter never leaves it dark: it lights it when it exits, when it is stopped (SIGTERM) and when it starts.
-- **Pads are grabbed while it is up** (EVIOCGRAB, the package puts `lightdm` in `input`): what is pressed on
-  the lock screen does not reach EmulationStation, the game or retrobox-inputd, which read the pads
-  themselves and do not care which VT is on screen. Keyboard, mouse and touch need no grab: Xorg lets go of
-  them when the VT changes.
-- The **login** screen (no `lock-screen` hint) is unchanged: "Press A to continue", one press.
+  unlocks. Coming back under it closes the padlock again, and letting go then does nothing.
+  `--png --locked --swipe X0,Y0,X1,Y1` draws it.
+- **Fade:** it fades to black (`fade_ms`) before handing the screen back.
+- **Screen off:** `lock_screen_off` seconds after the last input it turns the screen off (the backlight, else
+  X's DPMS or `wlopm`). The first input after that only turns it on. A resume turns it on too. It never leaves
+  it dark: it lights it when it exits, when it is stopped and when it starts.
+- **Pads are grabbed while it is up** (EVIOCGRAB): what is pressed on the lock screen does not reach
+  EmulationStation, the game or retrobox-inputd, which read the pads themselves.
+- The **login** screen is unchanged: "Press A to continue", one press.
 
 ## Packages and releases
 
@@ -124,7 +139,9 @@ sudo apt install ./retrobox-greeter_<version>_arm64.deb    # or _amd64.deb
 
 ## Requirements
 
-A font (`fonts-dejavu-core`, Noto or Liberation, or `font =` in `greeter.ini`) and an X server.
+A font (`fonts-dejavu-core`, Noto or Liberation, or `font =` in `greeter.ini`), and an X server or a Wayland
+compositor with layer-shell (labwc). `wlopm`, optional, turns the screen off under Wayland when no backlight
+can be written.
 
 ## License
 

@@ -61,8 +61,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "kind=$kind version=$version tag=$tag"
 
-  # The lock screen in a real X window and retrobox-lock against a fake logind: needs Xvfb, xdotool
-  # and a private D-Bus, and it is timing based, so it is its own job.
+  # The lock screen in a real X window, and retrobox-power-manager against a fake logind with the real
+  # lock screen: needs Xvfb, xdotool and private D-Bus buses, and it is timing based, so it is its own job.
   integration:
     runs-on: ubuntu-latest
     steps:
@@ -74,8 +74,8 @@ jobs:
         run: cargo build --locked
       - name: Lock screen (Xvfb)
         run: bash tests/lock-screen.sh
-      - name: retrobox-lock (private D-Bus)
-        run: bash tests/lock-daemon.sh
+      - name: retrobox-power-manager (private D-Bus)
+        run: bash tests/power-manager.sh
 
   build:
     needs: meta
@@ -132,8 +132,9 @@ jobs:
           test -s /tmp/greeter.png
           retrobox-greeter --png /tmp/locked.png --preview --locked --error "Session not found"
           test -s /tmp/locked.png
-          retrobox-lock --help
-          test -f /etc/xdg/autostart/retrobox-lock.desktop
+          retrobox-power-manager --help
+          test -f /etc/xdg/autostart/retrobox-power-manager.desktop
+          test -x /etc/retrobox/session.d/70-retrobox-power-manager
 
   release:
     needs: [meta, smoke, integration]

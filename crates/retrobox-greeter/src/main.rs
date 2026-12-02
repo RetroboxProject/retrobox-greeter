@@ -3,21 +3,29 @@
 //! `--png FILE` renders one frame and exits; `--demo` opens a window (Enter/Space,
 //! or A/Start on a gamepad, confirm; Esc quits). Started by LightDM (its pipe fds are in the
 //! environment) it runs fullscreen and, on confirm, logs the user in without a password.
+//!
+//! `--session` is the lock screen of the session it runs in, with no LightDM: a layer-shell
+//! surface over everything under Wayland (`WAYLAND_DISPLAY`), an override-redirect window that
+//! takes the keyboard and the pointer under X11. It prints `ready` once it is on screen and exits
+//! with 0 when unlocked (or stopped). One at a time: with one already up it prints `ready` and
+//! exits at once. retrobox-power-manager starts it.
 
 mod keys;
 mod lightdm;
-mod screen;
+mod wayland;
 mod x11;
 
 use greeter_ui::{gesture::Swipe, Battery, Config, Net, Renderer, Status, View};
 use x11::{Confirm, Opts};
 use std::{fs, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "usage: retrobox-greeter (--demo [--fullscreen] | --png FILE [--preview]) [--locked [--progress N] [--fade F] [--swipe X0,Y0,X1,Y1]] [--error TEXT] [--size WxH] [--config FILE]";
+const USAGE: &str = "usage: retrobox-greeter (--session | --demo [--fullscreen] | --png FILE [--preview]) [--locked [--progress N] [--fade F] [--swipe X0,Y0,X1,Y1]] [--error TEXT] [--size WxH] [--config FILE]";
 
 struct Args {
     png: Option<PathBuf>,
     demo: bool,
+    /// Lock the session it runs in (no LightDM).
+    session: bool,
     fullscreen: bool,
     preview: bool,
     /// Draw the lock-screen variant (LightDM says so itself with its `lock-screen` hint).
@@ -34,12 +42,13 @@ struct Args {
 }
 
 fn parse(under_lightdm: bool) -> Result<Args, String> {
-    let mut a = Args { png: None, demo: false, fullscreen: false, preview: false, locked: false, error: None, progress: 0, fade: 0.0, swipe: None, size: (1280, 720), config: None };
+    let mut a = Args { png: None, demo: false, session: false, fullscreen: false, preview: false, locked: false, error: None, progress: 0, fade: 0.0, swipe: None, size: (1280, 720), config: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--png" => a.png = Some(it.next().ok_or("--png needs a file")?.into()),
             "--demo" => a.demo = true,
+            "--session" => a.session = true,
             "--fullscreen" => a.fullscreen = true,
             "--preview" => a.preview = true,
             "--locked" => a.locked = true,
@@ -63,7 +72,7 @@ fn parse(under_lightdm: bool) -> Result<Args, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    if a.png.is_none() && !a.demo && !under_lightdm {
+    if a.png.is_none() && !a.demo && !a.session && !under_lightdm {
         return Err(String::new());
     }
     Ok(a)
@@ -112,6 +121,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if args.session {
+        return lock_session(&cfg, &mut renderer, args.size);
+    }
+
     // Talk to the daemon first: a broken setup should fail before the screen goes up.
     let mut daemon = match lightdm::from_env() {
         None => None,
@@ -131,13 +144,14 @@ fn main() -> ExitCode {
         closable: daemon.is_none(),
         locked,
         error: args.error.clone(),
+        session: false,
     };
 
     // A / Start / Enter. Under LightDM a failure keeps the greeter on screen with a message
     // instead of exiting: an exiting greeter leaves the daemon restarting it or giving up.
     let mut on_confirm = || -> Confirm {
         let Some(d) = daemon.as_mut() else {
-            println!("unlock");
+            crate::x11::say("unlock");
             return Confirm::Done;
         };
         let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -160,6 +174,40 @@ fn main() -> ExitCode {
     match x11::run(&cfg, &mut renderer, args.size, opts, &mut on_confirm) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(10),
+        Err(e) => {
+            eprintln!("retrobox-greeter: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `--session`: the lock screen of this session, one at a time.
+fn lock_session(cfg: &Config, renderer: &mut Renderer, size: (u32, u32)) -> ExitCode {
+    let _held = match greeter_ui::session_lock::hold() {
+        Ok(Some(h)) => h,
+        Ok(None) => {
+            eprintln!("retrobox-greeter: the session is already locked");
+            x11::say_ready();
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("retrobox-greeter: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    let result = if wayland {
+        wayland::run(cfg, renderer)
+    } else {
+        let opts = Opts { fullscreen: true, closable: false, locked: true, error: None, session: true };
+        x11::run(cfg, renderer, size, opts, &mut || {
+            crate::x11::say("unlock");
+            Confirm::Done
+        })
+    };
+    match result {
+        // Unlocked, or stopped (`loginctl unlock-session` through the power manager): open either way.
+        Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("retrobox-greeter: {e}");
             ExitCode::from(1)

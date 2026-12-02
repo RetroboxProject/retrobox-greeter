@@ -27,11 +27,15 @@ pub struct Config {
     /// LightDM: session to start. Defaults to `retrobox-openbox`; set it empty to use the daemon's
     /// default (`user-session`).
     pub session: String,
-    /// `retrobox-lock`: lock the screen (back to this greeter) when the system suspends.
+    /// Power manager: put the lock screen up when the system suspends (it is on screen at once and
+    /// covers the seconds the suspend takes, and it is what the resume shows).
     pub lock_on_suspend: bool,
-    /// `retrobox-lock`: lock after this many seconds without input while nothing inhibits idling
+    /// Power manager: lock after this many seconds without input while nothing inhibits idling
     /// (EmulationStation: a running game holds an idle inhibitor). 0 = never.
     pub idle_lock: u32,
+    /// Power manager: minutes without input after which the screen is turned off, while nothing
+    /// inhibits idling (a game, a video). The first input turns it on again. 0 = never.
+    pub screen_off: u32,
     /// Lock screen: how many presses in a row of the same button (pad or keyboard) unlock it.
     pub unlock_presses: u32,
     /// Lock screen: the most seconds between two of those presses.
@@ -63,6 +67,7 @@ impl Default for Config {
             session: DEFAULT_SESSION.into(),
             lock_on_suspend: true,
             idle_lock: 300,
+            screen_off: 5,
             unlock_presses: 3,
             unlock_window: 2.0,
             swipe_distance: 25,
@@ -107,6 +112,7 @@ impl Config {
                 "session" => self.session = v.into(),
                 "lock_on_suspend" => set_bool(&mut self.lock_on_suspend, v),
                 "idle_lock" => set_num(&mut self.idle_lock, v, 0, 86_400),
+                "screen_off" => set_num(&mut self.screen_off, v, 0, 1_440),
                 "unlock_presses" => set_num(&mut self.unlock_presses, v, 1, 10),
                 "unlock_window" => set_num(&mut self.unlock_window, v, 0.3, 10.0),
                 "swipe_distance" => set_num(&mut self.swipe_distance, v, 5, 90),
@@ -192,6 +198,9 @@ mod tests {
     fn lock_settings_parse_and_ignore_bad_values() {
         let mut c = Config::default();
         assert_eq!((c.idle_lock, c.unlock_presses, c.lock_screen_off, c.fade_ms), (300, 3, 10, 250));
+        assert_eq!(c.screen_off, 5);
+        c.apply("screen_off = 15\nscreen_off = 99999");
+        assert_eq!(c.screen_off, 15);
         c.apply("idle_lock = 120\nunlock_presses = 5\nunlock_window = 1.5\nswipe_distance = 40\nlock_screen_off = 0\nfade_ms = 400");
         assert_eq!((c.idle_lock, c.unlock_presses, c.swipe_distance, c.lock_screen_off, c.fade_ms), (120, 5, 40, 0, 400));
         assert!((c.unlock_window - 1.5).abs() < f32::EPSILON);

@@ -1,0 +1,8 @@
+#!/bin/sh
+# retrobox-lock became retrobox-power-manager: its unchanged conffiles go away on upgrade.
+set -e
+for f in /etc/xdg/autostart/retrobox-lock.desktop /etc/retrobox/session.d/70-retrobox-lock \
+    /etc/systemd/logind.conf.d/50-retrobox-lock.conf; do
+    dpkg-maintscript-helper rm_conffile "$f" @PRIOR@ retrobox-greeter -- "$@"
+done
+exit 0

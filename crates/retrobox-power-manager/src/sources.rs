@@ -1,8 +1,8 @@
-//! What idleness is judged by: the X server's idle time (keyboard, mouse, touch) and the
-//! gamepads, which X knows nothing about (EmulationStation reads them itself).
+//! What idleness is judged by: every input device in /dev/input (`greeter_ui::activity`: the
+//! gamepads, which neither X nor a compositor counts, and under Wayland the keyboard, the mouse and
+//! the touchscreen too), and the X server's idle time when there is one.
 
-use greeter_ui::pads::Pads;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use x11rb::{connection::Connection, protocol::screensaver::ConnectionExt as _, rust_connection::RustConnection};
 
 /// Time since the last input the X server saw.
@@ -24,31 +24,6 @@ impl XIdle {
     pub fn idle(&self) -> Option<Duration> {
         let r = self.conn.screensaver_query_info(self.root).ok()?.reply().ok()?;
         Some(Duration::from_millis(u64::from(r.ms_since_user_input)))
-    }
-}
-
-/// When a pad was last used (a button, the d-pad, a stick pushed hard).
-pub struct PadIdle {
-    pads: Pads,
-    last: Instant,
-}
-
-impl PadIdle {
-    pub fn new(now: Instant) -> Self {
-        Self { pads: Pads::new(false), last: now }
-    }
-
-    /// None when the event nodes cannot be read (the user is not in `input`): then pads would
-    /// never count, and the console would lock under someone playing with one.
-    pub fn idle(&mut self, now: Instant) -> Option<Duration> {
-        if self.pads.poll().active {
-            self.last = now;
-        }
-        self.pads.can_read().then(|| now.saturating_duration_since(self.last))
-    }
-
-    pub fn count(&self) -> usize {
-        self.pads.count()
     }
 }
 

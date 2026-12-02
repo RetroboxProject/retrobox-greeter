@@ -1,8 +1,10 @@
-//! When the console has been idle long enough to lock, with no X11, evdev or D-Bus in it.
+//! When the console has been idle long enough to lock or to turn the screen off, with no X11,
+//! evdev or D-Bus in it.
 //!
-//! EmulationStation only: while a game runs, retrobox-core holds a logind `idle` inhibitor
-//! ("Playing <game>"), and nothing is held in the menus. So "an idle inhibitor of ours is held"
-//! is exactly "do not lock": this covers games, and anything else that asks (a video in Kodi).
+//! While a game runs, retrobox-core holds a logind `idle` inhibitor ("Playing <game>"), and
+//! nothing is held in the menus. So "an idle inhibitor of ours is held" is exactly "leave the
+//! screen alone": this covers games, and anything else that asks, through logind or through
+//! org.freedesktop.ScreenSaver (a video in Kodi, mpv, a browser).
 
 use std::time::{Duration, Instant};
 
@@ -20,11 +22,11 @@ pub fn idle_inhibited(list: &[Inhibitor], uid: u32, own_pid: u32) -> bool {
 /// What was seen at one look.
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
-    /// Time since the last input, from the X server and the pads (the shorter of the two).
+    /// Time since the last input, from the X server and every input device (the shorter).
     pub idle: Duration,
-    /// An `idle` inhibitor is held.
+    /// An `idle` inhibitor is held (logind's, or org.freedesktop.ScreenSaver's).
     pub inhibited: bool,
-    /// Our session is the one on screen (not the lock screen, not another VT).
+    /// Our session is the one on screen and it is not locked.
     pub on_screen: bool,
 }
 
@@ -68,6 +70,63 @@ impl IdleWatch {
             return true;
         }
         false
+    }
+}
+
+/// What to do with the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Off,
+    On,
+}
+
+/// The screen off after `timeout` without input, and on again at the first input. The same rules
+/// as the idle lock for when it counts; and the lock screen, when it comes up, owns the screen:
+/// it is lit for it, and it turns it off by itself (`lock_screen_off`).
+pub struct ScreenOffWatch {
+    timeout: Duration,
+    floor: Instant,
+    dark: bool,
+    /// The idle time at the last look: smaller now means there was input.
+    prev_idle: Duration,
+    was_on_screen: bool,
+    was_inhibited: bool,
+}
+
+impl ScreenOffWatch {
+    /// `timeout` zero: never.
+    pub fn new(timeout: Duration, now: Instant) -> Self {
+        Self { timeout, floor: now, dark: false, prev_idle: Duration::ZERO, was_on_screen: true, was_inhibited: false }
+    }
+
+    pub fn dark(&self) -> bool {
+        self.dark
+    }
+
+    pub fn tick(&mut self, s: Sample, now: Instant) -> Option<Screen> {
+        let input = s.idle < self.prev_idle;
+        self.prev_idle = s.idle;
+        if (s.on_screen && !self.was_on_screen) || (!s.inhibited && self.was_inhibited) {
+            self.floor = now;
+        }
+        self.was_on_screen = s.on_screen;
+        self.was_inhibited = s.inhibited;
+        if self.dark {
+            if input || !s.on_screen || s.inhibited {
+                self.dark = false;
+                self.floor = now;
+                return Some(Screen::On);
+            }
+            return None;
+        }
+        if self.timeout.is_zero() || !s.on_screen || s.inhibited {
+            return None;
+        }
+        if s.idle.min(now.saturating_duration_since(self.floor)) >= self.timeout {
+            self.dark = true;
+            return Some(Screen::Off);
+        }
+        None
     }
 }
 
@@ -149,6 +208,44 @@ mod tests {
         let t0 = Instant::now();
         let mut w = IdleWatch::new(Duration::ZERO, t0);
         assert!(!w.tick(s(1_000_000, false, true), at(t0, 1_000_000)));
+    }
+
+    #[test]
+    fn the_screen_goes_off_after_the_timeout_and_on_at_the_first_input() {
+        let t0 = Instant::now();
+        let mut w = ScreenOffWatch::new(Duration::from_secs(300), t0);
+        assert_eq!(w.tick(s(299, false, true), at(t0, 1000)), None);
+        assert_eq!(w.tick(s(300, false, true), at(t0, 1001)), Some(Screen::Off));
+        assert!(w.dark());
+        assert_eq!(w.tick(s(301, false, true), at(t0, 1002)), None, "off once");
+        assert_eq!(w.tick(s(302, false, true), at(t0, 1003)), None);
+        assert_eq!(w.tick(s(0, false, true), at(t0, 1004)), Some(Screen::On), "input");
+        assert_eq!(w.tick(s(299, false, true), at(t0, 1303)), None);
+        assert_eq!(w.tick(s(300, false, true), at(t0, 1304)), Some(Screen::Off));
+    }
+
+    #[test]
+    fn the_screen_stays_on_in_a_game_and_for_the_lock_screen() {
+        let t0 = Instant::now();
+        let mut w = ScreenOffWatch::new(Duration::from_secs(60), t0);
+        assert_eq!(w.tick(s(10_000, true, true), at(t0, 1000)), None, "a game");
+        assert_eq!(w.tick(s(10_001, false, true), at(t0, 1001)), None, "the game ends: from now");
+        assert_eq!(w.tick(s(10_061, false, true), at(t0, 1061)), Some(Screen::Off));
+        // the lock screen comes up (a suspend): it gets the screen lit, and it is its own from then
+        assert_eq!(w.tick(s(10_062, false, false), at(t0, 1062)), Some(Screen::On));
+        assert_eq!(w.tick(s(20_000, false, false), at(t0, 9000)), None);
+        // unlocked: from zero again
+        assert_eq!(w.tick(s(20_010, false, true), at(t0, 9010)), None);
+        assert_eq!(w.tick(s(20_071, false, true), at(t0, 9071)), Some(Screen::Off));
+        // a video starts while it is dark (SimulateUserActivity-less players): lit again
+        assert_eq!(w.tick(s(20_072, true, true), at(t0, 9072)), Some(Screen::On));
+    }
+
+    #[test]
+    fn zero_never_turns_it_off() {
+        let t0 = Instant::now();
+        let mut w = ScreenOffWatch::new(Duration::ZERO, t0);
+        assert_eq!(w.tick(s(1_000_000, false, true), at(t0, 1_000_000)), None);
     }
 
     #[test]

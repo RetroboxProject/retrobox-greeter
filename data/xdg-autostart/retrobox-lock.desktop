@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Retrobox lock on suspend
-Comment=Locks the screen (retrobox-greeter) before the system suspends
-Exec=retrobox-lock
-NoDisplay=true
-X-GNOME-Autostart-Phase=Initialization

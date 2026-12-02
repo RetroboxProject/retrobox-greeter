@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""A logind and a LightDM, just enough for retrobox-lock, on a private bus (see tests/lock-daemon.sh).
+"""A logind, just enough for retrobox-power-manager, on a private bus (see tests/power-manager.sh).
 
-What retrobox-lock calls, and what comes back:
+What retrobox-power-manager calls, and what comes back:
   login1.Manager      GetSessionByPID, ListInhibitors (the list is read from $FAKE_DIR/inhibitors.json
                       on every call), Inhibit (a pipe: it is "released" when the client closes it),
                       signal PrepareForSleep
-  login1.Session      property Active, signal Lock
-  DisplayManager.Session  Lock(): recorded; the session stops being active a moment later, as when
-                      the greeter comes up
+  login1.Session      property Active, SetLockedHint(b), SetIdleHint(b), signals Lock and Unlock
 What the test says to it (org.test.Control on org.freedesktop.login1):
-  PrepareForSleep(b), LogindLock(), SetActive(b)
+  PrepareForSleep(b), LogindLock(), LogindUnlock(), SetActive(b)
 Everything that happens is appended to $FAKE_DIR/log, one word per line.
 """
 import json, os, sys
@@ -19,7 +17,6 @@ from gi.repository import GLib
 
 DIR = os.environ["FAKE_DIR"]
 SESSION = "/org/freedesktop/login1/session/_31"
-DM_SESSION = os.environ.get("XDG_SESSION_PATH", "/org/freedesktop/DisplayManager/Session0")
 state = {"active": True}
 
 
@@ -77,20 +74,21 @@ class Session(dbus.service.Object):
     def GetAll(self, iface):
         return {"Active": dbus.Boolean(state["active"])}
 
+    @dbus.service.method("org.freedesktop.login1.Session", in_signature="b", out_signature="")
+    def SetLockedHint(self, b):
+        log("locked-hint:%s" % bool(b))
+
+    @dbus.service.method("org.freedesktop.login1.Session", in_signature="b", out_signature="")
+    def SetIdleHint(self, b):
+        log("idle-hint:%s" % bool(b))
+
     @dbus.service.signal("org.freedesktop.login1.Session", signature="")
     def Lock(self):
         pass
 
-
-class DmSession(dbus.service.Object):
-    @dbus.service.method("org.freedesktop.DisplayManager.Session", in_signature="", out_signature="")
-    def Lock(self):
-        log("LOCK")
-        GLib.timeout_add(300, self._greeter_up)  # the greeter comes up a moment later
-
-    def _greeter_up(self):
-        state["active"] = False
-        return False
+    @dbus.service.signal("org.freedesktop.login1.Session", signature="")
+    def Unlock(self):
+        pass
 
 
 class Control(dbus.service.Object):
@@ -108,6 +106,11 @@ class Control(dbus.service.Object):
         log("logind-lock-signal")
         self.session.Lock()
 
+    @dbus.service.method("org.test.Control", in_signature="", out_signature="")
+    def LogindUnlock(self):
+        log("logind-unlock-signal")
+        self.session.Unlock()
+
     @dbus.service.method("org.test.Control", in_signature="b", out_signature="")
     def SetActive(self, active):
         state["active"] = bool(active)
@@ -117,10 +120,9 @@ class Control(dbus.service.Object):
 def main():
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()  # DBUS_SYSTEM_BUS_ADDRESS points at the private bus
-    names = [dbus.service.BusName(n, bus) for n in ("org.freedesktop.login1", "org.freedesktop.DisplayManager")]
+    name = dbus.service.BusName("org.freedesktop.login1", bus)
     manager = Manager(bus, "/org/freedesktop/login1")
     session = Session(bus, SESSION)
-    DmSession(bus, DM_SESSION)
     Control(bus, "/org/test/Control", manager, session)
     open(os.path.join(DIR, "ready"), "w").close()
     GLib.MainLoop().run()

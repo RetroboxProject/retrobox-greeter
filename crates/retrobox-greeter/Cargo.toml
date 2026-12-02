@@ -9,3 +9,6 @@ license.workspace = true
 greeter-ui = { path = "../greeter-ui" }
 x11rb = { version = "0.13", features = ["dpms"] }
 tiny-skia = "0.11"
+smithay-client-toolkit = { version = "0.21", default-features = false }
+wayland-client = "0.31"
+nix = "0.23"
