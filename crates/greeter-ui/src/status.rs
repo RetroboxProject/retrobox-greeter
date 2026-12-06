@@ -122,7 +122,7 @@ pub fn battery(dir: &Path) -> Option<Battery> {
     entries.sort();
     let (mut now, mut full, mut amounts) = (0_u64, 0_u64, true);
     let (mut percents, mut count) = (0_u32, 0_u32);
-    let (mut charging, mut discharging, mut held) = (false, false, false);
+    let (mut charging, mut discharging, mut held, mut known) = (false, false, false, false);
     // whether a charger says if it is in, and whether one is
     let (mut charger, mut mains) = (false, false);
     for supply in &entries {
@@ -135,6 +135,8 @@ pub fn battery(dir: &Path) -> Option<Battery> {
             "Mains" | "USB" => {
                 charger = true;
                 mains |= read(&supply.join("online")) == "1";
+                // some chargers (the Switch's bq24190) say it while their battery's gauge does not
+                charging |= read(&supply.join("status")) == "Charging";
                 continue;
             }
             _ => continue,
@@ -154,9 +156,9 @@ pub fn battery(dir: &Path) -> Option<Battery> {
             _ => amounts = false,
         }
         match read(&supply.join("status")).as_str() {
-            "Charging" => charging = true,
-            "Discharging" => discharging = true,
-            "Full" | "Not charging" => held = true,
+            "Charging" => (charging, known) = (true, true),
+            "Discharging" => (discharging, known) = (true, true),
+            "Full" | "Not charging" => (held, known) = (true, true),
             _ => {}
         }
     }
@@ -170,7 +172,8 @@ pub fn battery(dir: &Path) -> Option<Battery> {
     };
     Some(Battery {
         percent: percent.min(100) as u8,
-        charging: charging || (held && !discharging && (mains || !charger)),
+        // a gauge that says nothing about the flow (status "Unknown"): the charger being in does
+        charging: charging || (held && !discharging && (mains || !charger)) || (!known && mains),
     })
 }
 
@@ -276,6 +279,70 @@ mod tests {
         );
         // 46.5 of 65 Wh, not the mean of 90 and 10
         assert_eq!(battery(&dir).map(|b| b.percent), Some(72));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_gauge_that_does_not_say_leaves_it_to_the_charger() {
+        // the Switch: a fuel gauge with status Unknown, and bq24190 for the charger
+        let dir = scratch("gauge");
+        supply(
+            &dir,
+            "max170xx_battery",
+            &[
+                ("type", "Battery"),
+                ("scope", "System"),
+                ("capacity", "82"),
+                ("status", "Unknown"),
+            ],
+        );
+        supply(
+            &dir,
+            "bq24190-charger",
+            &[
+                ("type", "USB"),
+                ("scope", "System"),
+                ("status", "Discharging"),
+                ("online", "0"),
+            ],
+        );
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 82,
+                charging: false
+            })
+        );
+        supply(
+            &dir,
+            "bq24190-charger",
+            &[
+                ("type", "USB"),
+                ("scope", "System"),
+                ("status", "Charging"),
+                ("online", "1"),
+            ],
+        );
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 82,
+                charging: true
+            })
+        );
+        // plugged in, the charger not saying more
+        supply(
+            &dir,
+            "bq24190-charger",
+            &[("type", "USB"), ("scope", "System"), ("online", "1")],
+        );
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 82,
+                charging: true
+            })
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
