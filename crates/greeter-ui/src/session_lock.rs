@@ -81,6 +81,12 @@ mod tests {
         assert_eq!(holder(), Some(std::process::id() as i32));
         assert!(hold().unwrap().is_none(), "a second lock screen does not take it");
         drop(h);
+        // A process another test is starting at this very moment (a fork not yet exec'd) holds a
+        // copy of the file for an instant, and the lock with it: wait for it to let go.
+        let start = std::time::Instant::now();
+        while is_locked() && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert!(!is_locked());
         assert_eq!(holder(), None);
         let _ = fs::remove_dir_all(dir);
