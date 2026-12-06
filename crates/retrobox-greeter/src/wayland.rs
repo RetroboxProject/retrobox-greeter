@@ -11,7 +11,7 @@ use greeter_ui::{
     backlight::{wlopm, Backlight},
     driver::Driver,
     lock::Input,
-    Config, Renderer, Status, View,
+    Canvas, Config, Info, Rect, Renderer, View,
 };
 use nix::poll::{poll, PollFd, PollFlags};
 use smithay_client_toolkit::{
@@ -41,7 +41,6 @@ use std::{
     os::unix::io::AsRawFd,
     time::{Duration, Instant},
 };
-use tiny_skia::Pixmap;
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface, wl_touch},
@@ -60,7 +59,7 @@ struct Out {
     output: Option<wl_output::WlOutput>,
     layer: LayerSurface,
     size: Option<(u32, u32)>,
-    pix: Option<Pixmap>,
+    canvas: Option<Canvas>,
     buffer: Option<Buffer>,
 }
 
@@ -98,7 +97,7 @@ impl State {
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.set_size(0, 0);
         layer.commit();
-        self.outs.push(Out { output, layer, size: None, pix: None, buffer: None });
+        self.outs.push(Out { output, layer, size: None, canvas: None, buffer: None });
     }
 
     /// The first output's size, which a swipe is measured against.
@@ -181,7 +180,7 @@ fn event_loop(
             driver.set_size(w, h);
         }
 
-        let step = driver.step(cfg, std::mem::take(&mut st.inputs), now);
+        let step = driver.step(std::mem::take(&mut st.inputs), now);
         if step.wake {
             wake(light, dpms);
         }
@@ -199,7 +198,7 @@ fn event_loop(
         let (view, t) = (driver.view(now), driver.seconds(now));
         let ask_frame = !st.shown;
         for out in &mut st.outs {
-            draw(out, &mut st.pool, qh, renderer, cfg, driver.status(), view, t, ask_frame)?;
+            draw(out, &mut st.pool, qh, renderer, cfg, driver.info(), view, (t, now), ask_frame)?;
         }
         if st.shown && !ready {
             say_ready();
@@ -243,35 +242,40 @@ fn draw(
     qh: &QueueHandle<State>,
     renderer: &mut Renderer,
     cfg: &Config,
-    status: &Status,
+    info: &Info,
     view: View,
-    t: f32,
+    (t, now): (f32, Instant),
     ask_frame: bool,
 ) -> Res<()> {
     let Some((w, h)) = out.size else { return Ok(()) };
-    if out.pix.as_ref().is_none_or(|p| (p.width(), p.height()) != (w, h)) {
-        out.pix = Pixmap::new(w, h);
+    if out.canvas.as_ref().is_none_or(|c| c.size() != (w, h)) {
+        out.canvas = Canvas::new(w, h);
         out.buffer = None;
     }
-    let Some(pix) = out.pix.as_mut() else { return Ok(()) };
+    let Some(canvas) = out.canvas.as_mut() else { return Ok(()) };
     let stride = w as i32 * 4;
     if out.buffer.is_none() {
         let (buffer, _) = pool.create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)?;
         out.buffer = Some(buffer);
     }
     let Some(buffer) = out.buffer.as_mut() else { return Ok(()) };
-    // Still with the compositor: this output skips a frame.
-    let Some(canvas) = buffer.canvas(pool) else { return Ok(()) };
-    renderer.render_into(pix, cfg, status, view, t);
-    // tiny-skia is RGBA; ARGB8888 is B, G, R, A in memory.
-    for (d, s) in canvas.chunks_exact_mut(4).zip(pix.data().chunks_exact(4)) {
-        d[0] = s[2];
-        d[1] = s[1];
-        d[2] = s[0];
-        d[3] = 255;
+    // Still with the compositor: this output skips a frame (and draws it next time).
+    let Some(buf) = buffer.canvas(pool) else {
+        canvas.invalidate();
+        return Ok(());
+    };
+    // The same as the last frame: nothing to send (unless the first frame is still to be seen).
+    // The buffer keeps the last frame: only what changed is copied into it.
+    let changed = renderer.draw(canvas, cfg, info, view, t, now);
+    if changed.is_none() && !ask_frame {
+        return Ok(());
+    }
+    let r = changed.unwrap_or(Rect { x: 0, y: 0, w: w as i32, h: h as i32 });
+    if changed.is_some() {
+        canvas.write_bgra(r, 255, buf, false);
     }
     let surface = out.layer.wl_surface();
-    surface.damage_buffer(0, 0, w as i32, h as i32);
+    surface.damage_buffer(r.x, r.y, r.w, r.h);
     if ask_frame {
         surface.frame(qh, FrameCallbackData(surface.clone()));
     }

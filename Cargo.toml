@@ -9,3 +9,5 @@ license = "GPL-3.0-only"
 
 [profile.release]
 strip = true
+lto = "thin"
+codegen-units = 1

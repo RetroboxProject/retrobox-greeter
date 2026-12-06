@@ -5,9 +5,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["screen"]
+# What draws the screen (fonts, icons, wallpapers) and runs it; the power manager needs none of it.
+screen = ["dep:tiny-skia", "dep:fontdue", "dep:resvg", "dep:image", "dep:chrono"]
+
 [dependencies]
-tiny-skia = "0.11"
-fontdue = "0.8"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tiny-skia = { version = "0.12", optional = true }
+fontdue = { version = "0.9", optional = true }
+resvg = { version = "0.49", default-features = false, optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"], optional = true }
 evdev = "0.12"
 nix = "0.23"

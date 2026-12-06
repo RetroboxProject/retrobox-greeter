@@ -1,318 +1,502 @@
-//! The screen itself: plain background, big clock, status line, "press A" hint.
-//! Everything is laid out from the height (720 px = scale 1.0), so it looks the
-//! same on the Switch's 1280x720 and on a 1080p monitor.
+//! The screen: the plain background or a wallpaper, and over it, white and with a soft shadow, what
+//! retrobox-overlay shows where it shows it: the big clock (time and date) at the top left, the
+//! network and the battery at the top right (the overlay's status line, over its menu); then the
+//! greeter's own, at the bottom: how to go on, or the padlock; the run of presses; what went wrong.
+//!
+//! Sizes follow the screen's height (and, as in the overlay, its shorter side), so it looks the same
+//! on the Switch's 1280x720 and on a 1080p monitor. Each element is drawn once with its shadow (a
+//! `Sprite`) and only drawn again when it changes; a frame where nothing changed is not drawn at all.
 
 use crate::{
+    battery,
     config::Config,
+    font::Font,
     gesture::SwipeView,
-    status::{hint_text, locked_text, Battery, Net, Status},
+    icons::NetIcon,
+    shadow::{Rect, Sprite},
+    status::Status,
+    texts::{hint_text, locked_text},
+    wallpaper::{self, Backdrop, Stills},
 };
-use fontdue::{Font, FontSettings, Metrics};
-use std::{collections::HashMap, fs};
+use std::{path::PathBuf, time::Duration, time::Instant};
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
-const REGULAR: &[&str] = &[
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-];
-const BOLD: &[&str] = &[
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-];
+const LOW: [u8; 3] = battery::LOW;
 
-const LOW_BATTERY: [u8; 3] = [0xff, 0x4d, 0x4d];
+// retrobox-overlay's sizes, as fractions of the screen's height (h) or its shorter side (m).
+/// The clock (ui/clock.rs): the time's and the date's size (h), their line height, and the space
+/// between the text and the screen's top and left edges (h).
+const TIME_SIZE: f32 = 0.095;
+const DATE_SIZE: f32 = 0.035;
+const CLOCK_LINE: f32 = 1.25;
+const CLOCK_MARGIN: f32 = 0.045;
+/// The status line (ui/panel.rs): the theme's small text (m) made larger, its line height, the
+/// icons from its capitals' height, and the space above it (h).
+const SMALL_SIZE: f32 = 0.035;
+const STATUS_SCALE: f32 = 1.5;
+const LINE_SPACING: f32 = 1.5;
+const ICON_SCALE: f32 = 1.35;
+const STATUS_TOP: f32 = 0.019;
+/// The menu the status line sits on: half the screen or 33 times the width of an "S" in the menu's
+/// font (m), whichever is smaller, but at least a third of it; its padding.
+const MENU_FONT: f32 = 0.045;
 
 /// What the screen says besides the clock: the greeter's state.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct View<'a> {
-    /// Brought up by a screen lock: a padlock and "Locked" above the clock.
+    /// Brought up by a screen lock: a padlock and "Locked" at the bottom.
     pub locked: bool,
     /// The last attempt to continue failed: shown in red above the hint.
     pub error: Option<&'a str>,
-    /// Lock screen: presses of the unlock button so far, and how many are needed. Dots under the
-    /// date once the first one is in; nothing before, so the screen does not say how to unlock.
+    /// Lock screen: presses of the unlock button so far, and how many are needed. Dots once the
+    /// first one is in; nothing before, so the screen does not say how to unlock.
     pub progress: (u32, u32),
     /// 0.0 = as drawn, 1.0 = black: the fade when it unlocks.
     pub fade: f32,
-    /// Lock screen: a finger or the mouse is dragging. A circle with a padlock where it went down,
-    /// a ring that fills with the distance, and the padlock open once letting go would unlock.
+    /// A finger or the mouse is dragging. A circle with a padlock where it went down, a ring that
+    /// fills with the distance, and the padlock open once letting go would unlock.
     pub swipe: Option<SwipeView>,
 }
 
+/// What the screen shows of the world: the clock's two lines, the network and the battery.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    pub time: String,
+    pub date: String,
+    pub status: Status,
+}
+
+/// What the still part of a frame (all but the pulsing hint and the swipe's circle) was drawn
+/// from: the same again, and it is still right.
+#[derive(Clone, PartialEq)]
+struct BaseKey {
+    info: Info,
+    locked: bool,
+    error: Option<String>,
+    progress: (u32, u32),
+    backdrop: u64,
+}
+
+/// What the moving part was drawn from.
+#[derive(Clone, Copy, PartialEq)]
+struct MovingKey {
+    pulse: Option<u8>,
+    swipe: Option<SwipeView>,
+}
+
+/// Where things go on a screen of a size.
+struct Layout {
+    /// The screen's size.
+    w: f32,
+    h: f32,
+    /// The greeter's own elements' scale (720 px high = 1).
+    s: f32,
+    /// The clock's left and top, its sizes and line heights.
+    clock: (f32, f32),
+    time: (f32, f32),
+    date: (f32, f32),
+    /// The status line: its right edge, its top, the text's size and line height, the icons' size.
+    status: (f32, f32),
+    status_text: (f32, f32),
+    icon: f32,
+    /// The bottom line's baseline.
+    base: f32,
+}
+
+impl Layout {
+    fn new(font: &mut Font, w: f32, h: f32) -> Self {
+        let m = w.min(h);
+        let menu = (w * 0.5).min(33.0 * font.measure("S", m * MENU_FONT)).max(w / 3.0);
+        let padding = (menu * 0.04).max(20.0);
+        let small = m * SMALL_SIZE;
+        let s = h / 720.0;
+        Self {
+            w,
+            h,
+            s,
+            clock: (h * CLOCK_MARGIN, h * CLOCK_MARGIN),
+            time: (h * TIME_SIZE, h * TIME_SIZE * CLOCK_LINE),
+            date: (h * DATE_SIZE, h * DATE_SIZE * CLOCK_LINE),
+            status: (w - padding, h * STATUS_TOP),
+            status_text: (small * STATUS_SCALE, small * LINE_SPACING * STATUS_SCALE),
+            icon: (small * 0.7 * STATUS_SCALE * ICON_SCALE).round().max(1.0),
+            base: h - 72.0 * s,
+        }
+    }
+}
+
+/// A screen to draw on (a window, an output): its frame and what was drawn into it, kept for the
+/// next frame.
+pub struct Canvas {
+    /// What is on screen.
+    pix: Pixmap,
+    /// Its still part (the background, the wallpaper, the still elements), what it was drawn from,
+    /// and where the moving part went over it in `pix`: a moving part only needs that put back.
+    base: Option<Pixmap>,
+    base_key: Option<BaseKey>,
+    moving: (Option<MovingKey>, Option<Rect>),
+    layout: Option<Layout>,
+    stills: Stills,
+    clock: Option<((String, String, bool), Sprite)>,
+    status: Option<(Status, Sprite)>,
+    bottom: Option<((bool, String), Sprite)>,
+    error: Option<(String, Sprite)>,
+    dots: Option<((u32, u32), Sprite)>,
+}
+
+impl Canvas {
+    pub fn new(w: u32, h: u32) -> Option<Self> {
+        Some(Self {
+            pix: Pixmap::new(w.max(1), h.max(1))?,
+            base: None,
+            base_key: None,
+            moving: (None, None),
+            layout: None,
+            stills: Stills::default(),
+            clock: None,
+            status: None,
+            bottom: None,
+            error: None,
+            dots: None,
+        })
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.pix.width(), self.pix.height())
+    }
+
+    pub fn pixmap(&self) -> &Pixmap {
+        &self.pix
+    }
+
+    /// Draw all of the next frame even if nothing changed (the window was covered, the buffer is
+    /// new).
+    pub fn invalidate(&mut self) {
+        self.base_key = None;
+    }
+
+    /// `r` of the frame as the screen wants it (B, G, R, then `alpha`), into `out`: either at the
+    /// same place of a buffer the size of the screen, or `packed`, row after row of `r` alone.
+    pub fn write_bgra(&self, r: Rect, alpha: u8, out: &mut [u8], packed: bool) {
+        let Some(r) = r.clip(self.pix.width(), self.pix.height()) else { return };
+        let stride = self.pix.width() as usize * 4;
+        let (x0, len) = (r.x as usize * 4, r.w as usize * 4);
+        for (i, y) in (r.y as usize..(r.y + r.h) as usize).enumerate() {
+            let from = &self.pix.data()[y * stride + x0..][..len];
+            let at = if packed { i * len } else { y * stride + x0 };
+            for (d, s) in out[at..at + len].chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = alpha;
+            }
+        }
+    }
+
+    fn full(&self) -> Rect {
+        Rect { x: 0, y: 0, w: self.pix.width() as i32, h: self.pix.height() as i32 }
+    }
+}
+
+/// Keeps `slot`'s sprite while its key is the same; makes it again otherwise.
+fn cached<K: PartialEq>(slot: &mut Option<(K, Sprite)>, key: K, make: impl FnOnce() -> Option<Sprite>) -> Option<&Sprite> {
+    if slot.as_ref().is_none_or(|(k, _)| *k != key) {
+        *slot = make().map(|sprite| (key, sprite));
+    }
+    slot.as_ref().map(|(_, sprite)| sprite)
+}
+
 pub struct Renderer {
-    regular: Font,
-    bold: Font,
-    cache: HashMap<(bool, char, u32), (Metrics, Vec<u8>)>,
-}
-
-fn load_font(path: &str) -> Result<Font, String> {
-    let data = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    Font::from_bytes(data, FontSettings::default()).map_err(|e| format!("{path}: {e}"))
-}
-
-fn first_font(paths: &[&str]) -> Option<Font> {
-    paths.iter().find_map(|p| load_font(p).ok())
+    font: Font,
+    backdrop: Backdrop,
 }
 
 impl Renderer {
-    /// `font` (from the config) wins for both weights; otherwise DejaVu, Noto or Liberation.
-    pub fn new(font: &str) -> Result<Self, String> {
-        let (regular, bold) = if font.is_empty() {
-            let r = first_font(REGULAR)
-                .ok_or("no font found: install fonts-dejavu-core or set `font =` in greeter.ini")?;
-            let b = first_font(BOLD).unwrap_or_else(|| first_font(REGULAR).unwrap());
-            (r, b)
-        } else {
-            (load_font(font)?, load_font(font)?)
+    /// `homes`: whose `~/.local/share/retrobox/wallpapers` count (the greeter's, the user's).
+    pub fn new(cfg: &Config, homes: &[PathBuf]) -> Result<Self, String> {
+        let dirs = wallpaper::dirs(homes);
+        let backdrop = Backdrop::new(&cfg.wallpaper, &dirs, Duration::from_secs(cfg.wallpaper_interval.into()));
+        Ok(Self { font: Font::new(&cfg.font)?, backdrop })
+    }
+
+    /// Waits for the wallpaper (for a single frame: `--png`).
+    pub fn settle(&mut self, size: (u32, u32)) {
+        self.backdrop.settle(size);
+    }
+
+    /// One frame, as a new image (`--png`).
+    pub fn render(&mut self, w: u32, h: u32, cfg: &Config, info: &Info, view: View, t: f32) -> Option<Pixmap> {
+        let mut canvas = Canvas::new(w, h)?;
+        self.draw(&mut canvas, cfg, info, view, t, Instant::now());
+        Some(canvas.pix)
+    }
+
+    /// Draws the frame for `now` into `canvas`, and says what of it changed (None: nothing, the
+    /// frame is still right). `t`: seconds, for the hint's slow pulse.
+    pub fn draw(&mut self, canvas: &mut Canvas, cfg: &Config, info: &Info, view: View, t: f32, now: Instant) -> Option<Rect> {
+        self.backdrop.tick(canvas.size(), now);
+        let (w, h) = (canvas.pix.width() as f32, canvas.pix.height() as f32);
+        let font = &mut self.font;
+        let layout = canvas.layout.get_or_insert_with(|| Layout::new(font, w, h));
+        let base_key = BaseKey {
+            info: info.clone(),
+            locked: view.locked,
+            error: view.error.map(str::to_owned),
+            progress: view.progress,
+            backdrop: self.backdrop.generation(),
         };
-        Ok(Self { regular, bold, cache: HashMap::new() })
-    }
+        let moving_key = MovingKey { pulse: (!view.locked).then(|| (pulse(t) * 64.0) as u8), swipe: view.swipe };
+        // the whole screen changes by itself: a wallpaper moving or fading, the fade to black
+        let animated = self.backdrop.animating(now) || view.fade > 0.0;
 
-    pub fn render(&mut self, w: u32, h: u32, cfg: &Config, st: &Status, view: View, t: f32) -> Pixmap {
-        let mut pix = Pixmap::new(w.max(1), h.max(1)).expect("size");
-        self.render_into(&mut pix, cfg, st, view, t);
-        pix
-    }
-
-    /// `t`: seconds, only drives the hint's slow pulse.
-    pub fn render_into(&mut self, pix: &mut Pixmap, cfg: &Config, st: &Status, view: View, t: f32) {
-        let (w, h) = (pix.width() as f32, pix.height() as f32);
-        let s = h / 720.0;
-        let (fg, bg) = (cfg.foreground, cfg.background);
-        pix.fill(tiny_skia::Color::from_rgba8(bg[0], bg[1], bg[2], 255));
-
-        // Clock and date.
-        let clock_px = 168.0 * s;
-        let clock_base = h * 0.50;
-        let cw = self.measure(&st.clock, clock_px, true);
-        self.text(pix, &st.clock, clock_px, true, (w - cw) / 2.0, clock_base, fg, 1.0);
-        if cfg.show_date {
-            let px = 34.0 * s;
-            let dw = self.measure(&st.date, px, false);
-            self.text(pix, &st.date, px, false, (w - dw) / 2.0, clock_base + 64.0 * s, fg, 0.72);
+        if !animated && canvas.base.is_some() && canvas.base_key.as_ref() == Some(&base_key) {
+            if canvas.moving.0 == Some(moving_key) {
+                return None;
+            }
+            // only the moving part: put back what it covered, and draw it again
+            let old = canvas.moving.1.take();
+            if let (Some(r), Some(base)) = (old, &canvas.base) {
+                copy_rect(base, &mut canvas.pix, r);
+            }
+            let new = self.draw_moving(canvas, cfg, view, moving_key);
+            canvas.moving = (Some(moving_key), new);
+            let size = canvas.size();
+            return match (old, new) {
+                (Some(a), Some(b)) => a.union(b).clip(size.0, size.1),
+                (a, b) => a.or(b).and_then(|r| r.clip(size.0, size.1)),
+            };
         }
 
+        // all of it: the still part (kept apart while it stays still), then the moving one
+        let size = (canvas.pix.width(), canvas.pix.height());
+        let mut still = if animated { None } else { canvas.base.take().filter(|b| (b.width(), b.height()) == size) };
+        {
+            let target = match still.as_mut() {
+                Some(base) => base,
+                None if animated => &mut canvas.pix,
+                None => {
+                    still = Pixmap::new(canvas.pix.width(), canvas.pix.height());
+                    still.as_mut().unwrap_or(&mut canvas.pix)
+                }
+            };
+            wallpaper::draw(&self.backdrop, &mut canvas.stills, target, cfg.background, now);
+            Self::draw_still(&mut self.font, layout, (&mut canvas.clock, &mut canvas.status, &mut canvas.bottom, &mut canvas.error, &mut canvas.dots), target, cfg, info, view);
+        }
+        if let Some(base) = &still {
+            canvas.pix.data_mut().copy_from_slice(base.data());
+        }
+        canvas.base = still;
+        canvas.base_key = (!animated).then_some(base_key);
+        let moved = self.draw_moving(canvas, cfg, view, moving_key);
+        canvas.moving = (Some(moving_key), moved);
+        fade_to_black(&mut canvas.pix, view.fade);
+        Some(canvas.full())
+    }
+
+    /// The elements that stay as they are between two changes: the clock, the status line, the
+    /// lock screen's padlock, the dots, the error.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn draw_still(
+        font: &mut Font,
+        layout: &Layout,
+        (clock_slot, status_slot, bottom_slot, error_slot, dots_slot): (
+            &mut Option<((String, String, bool), Sprite)>,
+            &mut Option<(Status, Sprite)>,
+            &mut Option<((bool, String), Sprite)>,
+            &mut Option<(String, Sprite)>,
+            &mut Option<((u32, u32), Sprite)>,
+        ),
+        target: &mut Pixmap,
+        cfg: &Config,
+        info: &Info,
+        view: View,
+    ) {
+        let fg = cfg.foreground;
+        let clock_key = (info.time.clone(), info.date.clone(), cfg.show_date);
+        if let Some(sprite) = cached(clock_slot, clock_key, || clock(font, layout, info, cfg.show_date, fg)) {
+            sprite.draw(target, 1.0);
+        }
+        let mut shown = info.status;
+        shown.battery = shown.battery.filter(|_| cfg.show_battery);
+        shown.network = shown.network.filter(|_| cfg.show_network);
+        if let Some(sprite) = cached(status_slot, shown, || status(font, layout, shown, fg)) {
+            sprite.draw(target, 1.0);
+        }
         if view.locked {
-            let lang = cfg.language();
-            self.locked_label(pix, locked_text(&lang), (w / 2.0, clock_base - 160.0 * s), s, cfg);
-        }
-
-        // Status line, top right, drawn right to left.
-        let mut x = w - 36.0 * s;
-        let cy = 46.0 * s;
-        if cfg.show_battery {
-            if let Some(b) = st.battery {
-                x = self.battery(pix, b, x, cy, s, cfg);
-                x -= 22.0 * s;
+            let text = locked_text(&cfg.language()).to_owned();
+            if let Some(sprite) = cached(bottom_slot, (true, text.clone()), || bottom_line(font, layout, true, &text, cfg)) {
+                sprite.draw(target, 1.0);
             }
         }
-        if cfg.show_network {
-            self.network(pix, st.net, x, cy, s, cfg);
-        }
-
-        let base = h - 72.0 * s;
-        // The same rules at the login and the lock screen: the progress of a run of presses, and
-        // the circle of a swipe.
+        // the run of presses: the same at the login and the lock screen
         let (done, needed) = view.progress;
         if done > 0 && needed > 1 {
-            self.progress_dots(pix, done.min(needed), needed, (w / 2.0, clock_base + 128.0 * s), s, cfg);
+            let at = (layout.w / 2.0, layout.base - 62.0 * layout.s);
+            if let Some(sprite) = cached(dots_slot, (done.min(needed), needed), || dots(layout, done.min(needed), needed, at, cfg)) {
+                sprite.draw(target, 1.0);
+            }
         }
-        if let Some(sw) = view.swipe {
-            swipe_feedback(pix, sw, s, cfg);
-        }
-        if !view.locked {
-            // How to go on, bottom centre, pulsing slowly. (The lock screen does not say.)
-            let pulse = 0.5 + 0.5 * (t * std::f32::consts::TAU / 2.4).sin();
-            let alpha = 0.62 + 0.38 * pulse;
-            let lang = cfg.language();
-            let hint = if cfg.hint.is_empty() { hint_text(&lang, cfg.unlock_presses) } else { cfg.hint.clone() };
-            let px = 30.0 * s;
-            let tw = self.measure(&hint, px, false);
-            self.text(pix, &hint, px, false, (w - tw) / 2.0, base, fg, alpha);
-        }
-
-        // What went wrong, above the hint; shrunk rather than cut if it is long.
         if let Some(msg) = view.error.filter(|m| !m.is_empty()) {
-            let mut px = 28.0 * s;
-            let mut mw = self.measure(msg, px, false);
-            let max = w * 0.92;
-            if mw > max {
-                px *= max / mw;
-                mw = self.measure(msg, px, false);
-            }
-            self.text(pix, msg, px, false, (w - mw) / 2.0, base - 86.0 * s, LOW_BATTERY, 1.0);
-        }
-
-        fade_to_black(pix, view.fade);
-    }
-
-    /// `needed` dots centred on `centre`, the first `done` filled.
-    fn progress_dots(&mut self, pix: &mut Pixmap, done: u32, needed: u32, centre: (f32, f32), s: f32, cfg: &Config) {
-        let (r, gap) = (7.0 * s, 20.0 * s);
-        let total = needed as f32 * 2.0 * r + (needed - 1) as f32 * gap;
-        let x0 = centre.0 - total / 2.0 + r;
-        for i in 0..needed {
-            let Some(c) = PathBuilder::from_circle(x0 + i as f32 * (2.0 * r + gap), centre.1, r) else { continue };
-            if i < done {
-                pix.fill_path(&c, &paint(cfg.accent, 0.95), FillRule::Winding, Transform::identity(), None);
-            } else {
-                let stroke = Stroke { width: 2.0 * s, ..Stroke::default() };
-                pix.stroke_path(&c, &paint(cfg.foreground, 0.4), &stroke, Transform::identity(), None);
+            if let Some(sprite) = cached(error_slot, msg.to_owned(), || error(font, layout, msg)) {
+                sprite.draw(target, 1.0);
             }
         }
     }
 
-    /// A small padlock and `text`, centred on `centre.0`, text baseline at `centre.1`.
-    fn locked_label(&mut self, pix: &mut Pixmap, text: &str, centre: (f32, f32), s: f32, cfg: &Config) {
-        let (fg, accent) = (cfg.foreground, cfg.accent);
-        let px = 30.0 * s;
-        let tw = self.measure(text, px, false);
-        let (iw, gap) = (22.0 * s, 14.0 * s);
-        let x0 = centre.0 - (iw + gap + tw) / 2.0;
-        let base = centre.1;
-        padlock(pix, x0, base, iw, s, accent, 0.95, false);
-        self.text(pix, text, px, false, x0 + iw + gap, base, fg, 0.85);
-    }
-
-    /// Returns the icon's left edge.
-    fn battery(&mut self, pix: &mut Pixmap, b: Battery, right: f32, cy: f32, s: f32, cfg: &Config) -> f32 {
-        let (fg, bg) = (cfg.foreground, cfg.background);
-        let (bw, bh) = (36.0 * s, 19.0 * s);
-        let nub_w = 3.5 * s;
-        let x = right - nub_w - bw;
-        let y = cy - bh / 2.0;
-        let fill = if b.charging {
-            cfg.accent
-        } else if b.percent <= 15 {
-            LOW_BATTERY
-        } else {
-            fg
-        };
-        if let Some(p) = rrect(x, y, bw, bh, 4.5 * s) {
-            let stroke = Stroke { width: 2.0 * s, ..Stroke::default() };
-            pix.stroke_path(&p, &paint(fg, 0.9), &stroke, Transform::identity(), None);
-        }
-        if let Some(p) = rrect(right - nub_w, cy - 4.5 * s, nub_w, 9.0 * s, 1.5 * s) {
-            pix.fill_path(&p, &paint(fg, 0.9), FillRule::Winding, Transform::identity(), None);
-        }
-        let inner = bw - 7.0 * s;
-        let fw = (inner * f32::from(b.percent) / 100.0).max(1.5 * s);
-        if let Some(p) = rrect(x + 3.5 * s, y + 3.5 * s, fw, bh - 7.0 * s, 1.5 * s) {
-            pix.fill_path(&p, &paint(fill, 1.0), FillRule::Winding, Transform::identity(), None);
-        }
-        if b.charging {
-            let (bx, by, k) = (x + bw / 2.0 - 4.0 * s, y + 2.5 * s, bh - 5.0 * s);
-            let pts = [(0.62, 0.0), (0.12, 0.58), (0.46, 0.58), (0.36, 1.0), (0.9, 0.38), (0.54, 0.38)];
-            let mut pb = PathBuilder::new();
-            for (i, (px, py)) in pts.iter().enumerate() {
-                let (vx, vy) = (bx + px * k * 0.8, by + py * k);
-                if i == 0 { pb.move_to(vx, vy) } else { pb.line_to(vx, vy) }
-            }
-            pb.close();
-            if let Some(p) = pb.finish() {
-                pix.fill_path(&p, &paint(bg, 0.92), FillRule::Winding, Transform::identity(), None);
+    /// The elements that move by themselves: the login screen's hint, pulsing slowly, and the
+    /// circle of a swipe. Where they went.
+    fn draw_moving(&mut self, canvas: &mut Canvas, cfg: &Config, view: View, key: MovingKey) -> Option<Rect> {
+        let layout = canvas.layout.as_ref()?;
+        let mut area: Option<Rect> = None;
+        if let Some(pulse) = key.pulse {
+            let lang = cfg.language();
+            let text = if cfg.hint.is_empty() { hint_text(&lang, cfg.unlock_presses) } else { cfg.hint.clone() };
+            let font = &mut self.font;
+            if let Some(sprite) = cached(&mut canvas.bottom, (false, text.clone()), || bottom_line(font, layout, false, &text, cfg)) {
+                sprite.draw(&mut canvas.pix, 0.62 + 0.38 * f32::from(pulse) / 64.0);
+                area = Some(sprite.bounds());
             }
         }
-        let label = format!("{}%", b.percent);
-        let px = 24.0 * s;
-        let tw = self.measure(&label, px, false);
-        let tx = x - 10.0 * s - tw;
-        self.text(pix, &label, px, false, tx, cy + 0.36 * px, fg, 0.92);
-        tx
-    }
-
-    /// `right` is the icon's right edge.
-    fn network(&mut self, pix: &mut Pixmap, net: Net, right: f32, cy: f32, s: f32, cfg: &Config) {
-        let fg = cfg.foreground;
-        match net {
-            Net::Wired => {
-                let (w, h) = (36.0 * s, 20.0 * s);
-                if let Some(p) = rrect(right - w, cy - h / 2.0, w, h, 4.5 * s) {
-                    let stroke = Stroke { width: 2.0 * s, ..Stroke::default() };
-                    pix.stroke_path(&p, &paint(fg, 0.9), &stroke, Transform::identity(), None);
-                }
-                let px = 12.5 * s;
-                let tw = self.measure("LAN", px, true);
-                self.text(pix, "LAN", px, true, right - w / 2.0 - tw / 2.0, cy + 0.36 * px, fg, 0.9);
-            }
-            Net::Wifi | Net::Down => {
-                let alpha = if net == Net::Wifi { 0.92 } else { 0.35 };
-                let (bw, gap) = (5.0 * s, 3.0 * s);
-                let heights = [7.0 * s, 12.0 * s, 17.0 * s, 22.0 * s];
-                let total = 4.0 * bw + 3.0 * gap;
-                let left = right - total;
-                let base = cy + 11.0 * s;
-                for (i, hh) in heights.iter().enumerate() {
-                    let bx = left + i as f32 * (bw + gap);
-                    if let Some(p) = rrect(bx, base - hh, bw, *hh, 1.4 * s) {
-                        pix.fill_path(&p, &paint(fg, alpha), FillRule::Winding, Transform::identity(), None);
-                    }
-                }
-                if net == Net::Down {
-                    let mut pb = PathBuilder::new();
-                    pb.move_to(left - 3.0 * s, base + 3.0 * s);
-                    pb.line_to(right + 3.0 * s, base - 25.0 * s);
-                    if let Some(p) = pb.finish() {
-                        let stroke = Stroke { width: 2.4 * s, ..Stroke::default() };
-                        pix.stroke_path(&p, &paint(fg, 0.7), &stroke, Transform::identity(), None);
-                    }
-                }
-            }
+        if let Some(sprite) = view.swipe.and_then(|sw| swipe(layout, sw, cfg)) {
+            sprite.draw(&mut canvas.pix, 1.0);
+            area = Some(area.map_or(sprite.bounds(), |a| a.union(sprite.bounds())));
         }
-    }
-
-    fn glyph(&mut self, bold: bool, ch: char, px: f32) -> &(Metrics, Vec<u8>) {
-        let key = (bold, ch, px.round() as u32);
-        let font = if bold { &self.bold } else { &self.regular };
-        self.cache.entry(key).or_insert_with(|| font.rasterize(ch, px))
-    }
-
-    pub fn measure(&mut self, text: &str, px: f32, bold: bool) -> f32 {
-        text.chars().map(|c| self.glyph(bold, c, px).0.advance_width).sum()
-    }
-
-    /// Draws `text` with its baseline at `y`; returns the width drawn.
-    #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, pix: &mut Pixmap, text: &str, px: f32, bold: bool, x: f32, y: f32, rgb: [u8; 3], alpha: f32) -> f32 {
-        let (w, h) = (pix.width() as i32, pix.height() as i32);
-        let mut pen = x;
-        for ch in text.chars() {
-            let (m, bitmap) = self.glyph(bold, ch, px);
-            let gx = (pen + m.xmin as f32).round() as i32;
-            let gy = y.round() as i32 - m.ymin - m.height as i32;
-            let data = pix.data_mut();
-            for row in 0..m.height {
-                let py = gy + row as i32;
-                if py < 0 || py >= h {
-                    continue;
-                }
-                for col in 0..m.width {
-                    let cov = bitmap[row * m.width + col];
-                    let pxl = gx + col as i32;
-                    if cov == 0 || pxl < 0 || pxl >= w {
-                        continue;
-                    }
-                    let a = f32::from(cov) / 255.0 * alpha;
-                    let i = (py as usize * w as usize + pxl as usize) * 4;
-                    for c in 0..3 {
-                        data[i + c] = (f32::from(data[i + c]) * (1.0 - a) + f32::from(rgb[c]) * a) as u8;
-                    }
-                }
-            }
-            pen += m.advance_width;
-        }
-        pen - x
+        area
     }
 }
 
+/// `r` of `from` into `to` (the same size).
+fn copy_rect(from: &Pixmap, to: &mut Pixmap, r: Rect) {
+    let Some(r) = r.clip(to.width(), to.height()) else { return };
+    let stride = to.width() as usize * 4;
+    let (x0, x1) = (r.x as usize * 4, (r.x + r.w) as usize * 4);
+    for y in r.y as usize..(r.y + r.h) as usize {
+        let row = y * stride;
+        to.data_mut()[row + x0..row + x1].copy_from_slice(&from.data()[row + x0..row + x1]);
+    }
+}
+
+/// The hint's slow pulse, 0 to 1.
+fn pulse(t: f32) -> f32 {
+    0.5 + 0.5 * (t * std::f32::consts::TAU / 2.4).sin()
+}
+
+/// The time and, under it, the date, at the top left: the overlay's clock.
+fn clock(font: &mut Font, l: &Layout, info: &Info, show_date: bool, fg: [u8; 3]) -> Option<Sprite> {
+    let ((x, top), (time_px, time_lh), (date_px, date_lh)) = (l.clock, l.time, l.date);
+    let width = font.measure(&info.time, time_px).max(if show_date { font.measure(&info.date, date_px) } else { 0.0 });
+    let height = time_lh + if show_date { date_lh * 1.5 } else { 0.0 };
+    let time_base = top + font.baseline(time_px, time_lh);
+    // the date's line in a box half a line taller, centred in it (as the overlay's)
+    let date_base = top + time_lh + date_lh * 0.25 + font.baseline(date_px, date_lh);
+    Sprite::new((x, top, width, height), l.h as u32, |pix, (dx, dy)| {
+        font.draw(pix, &info.time, time_px, x + dx, time_base + dy, fg, 1.0);
+        if show_date {
+            font.draw(pix, &info.date, date_px, x + dx, date_base + dy, fg, 1.0);
+        }
+    })
+}
+
+/// The overlay's status line at the top right, right to left: the battery's percentage, the
+/// battery, the network.
+fn status(font: &mut Font, l: &Layout, st: Status, fg: [u8; 3]) -> Option<Sprite> {
+    if st.battery.is_none() && st.network.is_none() {
+        return None;
+    }
+    let ((right, top), (px, lh), icon) = (l.status, l.status_text, l.icon);
+    let base = top + font.baseline(px, lh);
+    // the icons centred on the digits' ink, not on the line
+    let icon_top = (base - font.digits_middle(px) - icon / 2.0).round();
+    let gap = icon * 0.6;
+    let percent = st.battery.map(|b| format!("{}%", b.percent));
+    let percent_w = percent.as_deref().map_or(0.0, |p| font.measure(p, px) + 1.0);
+    let battery_w = if st.battery.is_some() { battery::width(icon) } else { 0.0 };
+    let mut width = 0.0;
+    if st.battery.is_some() {
+        width += percent_w + icon * 0.25 + battery_w;
+    }
+    if st.network.is_some() {
+        width += if st.battery.is_some() { gap } else { 0.0 } + icon;
+    }
+    let left = right - width;
+    Sprite::new((left, top.min(icon_top), width, lh.max(icon)), l.h as u32, |pix, (dx, dy)| {
+        let mut x = right + dx;
+        let color = tiny_skia::Color::from_rgba8(fg[0], fg[1], fg[2], 255);
+        if let (Some(b), Some(p)) = (st.battery, percent.as_deref()) {
+            x -= percent_w;
+            font.draw(pix, p, px, x, base + dy, fg, 1.0);
+            x -= icon * 0.25 + battery_w;
+            if let Some(image) = battery::render(b.percent, b.charging, icon, color) {
+                blit(pix, &image, (x, icon_top + dy));
+            }
+            x -= gap;
+        }
+        if let Some(net) = st.network {
+            x -= icon;
+            if let Some(image) = NetIcon::of(net).render(icon as u32, fg) {
+                blit(pix, &image, (x, icon_top + dy));
+            }
+        }
+    })
+}
+
+fn blit(pix: &mut Pixmap, image: &Pixmap, (x, y): (f32, f32)) {
+    pix.draw_pixmap(x.round() as i32, y.round() as i32, image.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+}
+
+/// The bottom line, centred: the login screen's hint, or the lock screen's padlock and "Locked".
+fn bottom_line(font: &mut Font, l: &Layout, locked: bool, text: &str, cfg: &Config) -> Option<Sprite> {
+    let (s, base, px) = (l.s, l.base, 30.0 * l.s);
+    let tw = font.measure(text, px);
+    let (iw, gap) = if locked { (22.0 * s, 14.0 * s) } else { (0.0, 0.0) };
+    let width = iw + gap + tw;
+    let x0 = (l.w - width) / 2.0;
+    let fg = cfg.foreground;
+    Sprite::new((x0, base - px, width, px * 1.3), l.h as u32, |pix, (dx, dy)| {
+        if locked {
+            padlock(pix, x0 + dx, base + dy, iw, s, fg, 1.0, false);
+        }
+        font.draw(pix, text, px, x0 + iw + gap + dx, base + dy, fg, 1.0);
+    })
+}
+
+/// What went wrong, above the bottom line; shrunk rather than cut if it is long.
+fn error(font: &mut Font, l: &Layout, msg: &str) -> Option<Sprite> {
+    let w = l.w;
+    let mut px = 28.0 * l.s;
+    let mut mw = font.measure(msg, px);
+    if mw > w * 0.92 {
+        px *= w * 0.92 / mw;
+        mw = font.measure(msg, px);
+    }
+    let (x, base) = ((w - mw) / 2.0, l.base - 112.0 * l.s);
+    Sprite::new((x, base - px, mw, px * 1.3), l.h as u32, |pix, (dx, dy)| {
+        font.draw(pix, msg, px, x + dx, base + dy, LOW, 1.0);
+    })
+}
+
+/// `needed` dots centred on `centre`, the first `done` filled.
+fn dots(l: &Layout, done: u32, needed: u32, centre: (f32, f32), cfg: &Config) -> Option<Sprite> {
+    let s = l.s;
+    let (r, gap) = (7.0 * s, 20.0 * s);
+    let total = needed as f32 * 2.0 * r + (needed - 1) as f32 * gap;
+    let x0 = centre.0 - total / 2.0;
+    Sprite::new((x0 - 2.0 * s, centre.1 - r - 2.0 * s, total + 4.0 * s, 2.0 * r + 4.0 * s), l.h as u32, |pix, (dx, dy)| {
+        for i in 0..needed {
+            let cx = x0 + r + i as f32 * (2.0 * r + gap) + dx;
+            let Some(c) = PathBuilder::from_circle(cx, centre.1 + dy, r) else { continue };
+            if i < done {
+                pix.fill_path(&c, &paint(cfg.accent, 1.0), FillRule::Winding, Transform::identity(), None);
+            } else {
+                let stroke = Stroke { width: 2.0 * s, ..Stroke::default() };
+                pix.stroke_path(&c, &paint(cfg.foreground, 0.7), &stroke, Transform::identity(), None);
+            }
+        }
+    })
+}
+
 /// Darkens every pixel towards black: `amount` 0.0 leaves the frame as it is, 1.0 makes it black.
-/// (The background is opaque, so scaling the colour channels is the whole job.)
+/// (The frame is opaque, so scaling the colour channels is the whole job.)
 pub fn fade_to_black(pix: &mut Pixmap, amount: f32) {
     let amount = amount.clamp(0.0, 1.0);
     if amount <= 0.0 {
@@ -352,6 +536,18 @@ fn padlock(pix: &mut Pixmap, x0: f32, base: f32, iw: f32, s: f32, rgb: [u8; 3], 
 
 /// The circle under a drag: a disc where it went down, a ring that fills with the distance and a
 /// padlock that opens past the threshold; a faint line and a dot follow the finger or the mouse.
+fn swipe(l: &Layout, sw: SwipeView, cfg: &Config) -> Option<Sprite> {
+    let s = l.s;
+    let r = 46.0 * s;
+    let room = r + 12.0 * s;
+    let (left, right) = ((sw.origin.0 - room).min(sw.pos.0 - room), (sw.origin.0 + room).max(sw.pos.0 + room));
+    let (top, bottom) = ((sw.origin.1 - room).min(sw.pos.1 - room), (sw.origin.1 + room).max(sw.pos.1 + room));
+    Sprite::new((left, top, right - left, bottom - top), l.h as u32, |pix, (dx, dy)| {
+        let moved = SwipeView { origin: (sw.origin.0 + dx, sw.origin.1 + dy), pos: (sw.pos.0 + dx, sw.pos.1 + dy), ..sw };
+        swipe_feedback(pix, moved, s, cfg);
+    })
+}
+
 fn swipe_feedback(pix: &mut Pixmap, sw: SwipeView, s: f32, cfg: &Config) {
     let (fg, accent, bg) = (cfg.foreground, cfg.accent, cfg.background);
     let r = 46.0 * s;
@@ -367,18 +563,20 @@ fn swipe_feedback(pix: &mut Pixmap, sw: SwipeView, s: f32, cfg: &Config) {
         pb.move_to(cx + dx / d * r, cy + dy / d * r);
         pb.line_to(px, py);
         if let Some(p) = pb.finish() {
-            pix.stroke_path(&p, &paint(if sw.armed { accent } else { fg }, 0.3), &stroke(2.0 * s), Transform::identity(), None);
+            pix.stroke_path(&p, &paint(if sw.armed { accent } else { fg }, 0.45), &stroke(2.0 * s), Transform::identity(), None);
         }
         if let Some(c) = PathBuilder::from_circle(px, py, 7.0 * s) {
-            pix.fill_path(&c, &paint(if sw.armed { accent } else { fg }, 0.6), FillRule::Winding, Transform::identity(), None);
+            pix.fill_path(&c, &paint(if sw.armed { accent } else { fg }, 0.7), FillRule::Winding, Transform::identity(), None);
         }
     }
 
-    // The disc: background-ish while it would not unlock, the accent once it would.
+    // The disc: faint while it would not unlock, the accent once it would.
     if let Some(c) = PathBuilder::from_circle(cx, cy, r) {
-        let (rgb, a) = if sw.armed { (accent, 0.95) } else { (fg, 0.10) };
+        let (rgb, a) = if sw.armed { (accent, 0.95) } else { (fg, 0.15) };
         pix.fill_path(&c, &paint(rgb, a), FillRule::Winding, Transform::identity(), None);
-        pix.stroke_path(&c, &paint(fg, if sw.armed { 0.0 } else { 0.25 }), &stroke(2.0 * s), Transform::identity(), None);
+        if !sw.armed {
+            pix.stroke_path(&c, &paint(fg, 0.4), &stroke(2.0 * s), Transform::identity(), None);
+        }
     }
     // The ring: clockwise from the top, as far as the drag has gone.
     if !sw.armed && sw.progress > 0.01 {
@@ -429,7 +627,7 @@ fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
 }
 
 #[cfg(test)]
-mod fade_tests {
+mod tests {
     use super::*;
 
     fn grey(v: u8) -> Pixmap {
@@ -454,5 +652,31 @@ mod fade_tests {
         let mut p = grey(200);
         fade_to_black(&mut p, 7.0); // clamped
         assert_eq!(p.data()[0], 0);
+    }
+
+    #[test]
+    fn an_unchanged_frame_is_not_drawn_again() {
+        let cfg = Config::default();
+        let Ok(mut r) = Renderer::new(&cfg, &[]) else { return }; // no font on this machine
+        let mut canvas = Canvas::new(320, 180).unwrap();
+        let info = Info { time: "12:00:00".into(), date: "Today".into(), status: Status::default() };
+        let view = View { locked: true, ..View::default() };
+        let now = Instant::now();
+        let full = Some(Rect { x: 0, y: 0, w: 320, h: 180 });
+        assert_eq!(r.draw(&mut canvas, &cfg, &info, view, 0.0, now), full);
+        assert_eq!(r.draw(&mut canvas, &cfg, &info, view, 0.5, now), None, "the lock screen does not pulse");
+        let later = Info { time: "12:00:01".into(), ..info.clone() };
+        assert_eq!(r.draw(&mut canvas, &cfg, &later, view, 1.0, now), full);
+        canvas.invalidate();
+        assert_eq!(r.draw(&mut canvas, &cfg, &later, view, 1.0, now), full);
+        // the login screen: only its hint pulses, and only it is drawn again
+        let login = View { locked: false, ..View::default() };
+        assert_eq!(r.draw(&mut canvas, &cfg, &later, login, 0.0, now), full);
+        let hint = r.draw(&mut canvas, &cfg, &later, login, 0.6, now).expect("the hint pulsed");
+        assert!(hint.y > 90 && hint.w < 320, "{hint:?}");
+        let before = canvas.pixmap().clone();
+        let mut whole = Canvas::new(320, 180).unwrap();
+        r.draw(&mut whole, &cfg, &later, login, 0.6, now);
+        assert!(before.data() == whole.pixmap().data(), "drawing a part gives the same frame as drawing all");
     }
 }

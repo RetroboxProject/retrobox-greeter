@@ -12,10 +12,11 @@
 
 mod keys;
 mod lightdm;
+mod outputs;
 mod wayland;
 mod x11;
 
-use greeter_ui::{gesture::Swipe, Battery, Config, Net, Renderer, Status, View};
+use greeter_ui::{clock::Clock, gesture::Swipe, Battery, Config, Info, Network, Renderer, Status, View};
 use x11::{Confirm, Opts};
 use std::{fs, path::PathBuf, process::ExitCode};
 
@@ -91,7 +92,7 @@ fn main() -> ExitCode {
         }
     };
     let cfg = Config::load(args.config.as_deref());
-    let mut renderer = match Renderer::new(&cfg.font) {
+    let mut renderer = match Renderer::new(&cfg, &wallpaper_homes(&cfg, under_lightdm)) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("retrobox-greeter: {e}");
@@ -100,12 +101,14 @@ fn main() -> ExitCode {
     };
 
     if let Some(path) = &args.png {
-        let mut st = Status::read(&cfg.clock_format, &cfg.language());
+        let (time, date) = Clock::new(&cfg.clock_format, &cfg.date_format, &cfg.locale()).now();
+        let mut info = Info { time, date, status: Status::read() };
         if args.preview {
             // Fixed icons for design work on a machine without battery or Wi-Fi.
-            st.battery = Some(Battery { percent: 87, charging: false });
-            st.net = Net::Wifi;
+            info.status.battery = Some(Battery { percent: 87, charging: false });
+            info.status.network = Some(Network::Wifi(Some(0.5)));
         }
+        renderer.settle(args.size);
         let swipe = args.swipe.and_then(|[x0, y0, x1, y1]| {
             let mut g = Swipe::for_screen(args.size.0, args.size.1, cfg.swipe_distance);
             g.down(x0, y0);
@@ -113,7 +116,10 @@ fn main() -> ExitCode {
             g.view()
         });
         let view = View { locked: args.locked, error: args.error.as_deref(), progress: (args.progress, cfg.unlock_presses), fade: args.fade, swipe };
-        let pix = renderer.render(args.size.0, args.size.1, &cfg, &st, view, 0.6);
+        let Some(pix) = renderer.render(args.size.0, args.size.1, &cfg, &info, view, 0.6) else {
+            eprintln!("retrobox-greeter: bad size");
+            return ExitCode::from(2);
+        };
         if let Err(e) = pix.save_png(path) {
             eprintln!("retrobox-greeter: {}: {e}", path.display());
             return ExitCode::from(1);
@@ -181,6 +187,20 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Whose `~/.local/share/retrobox/wallpapers` count: the greeter's own home (the user's, for the
+/// in-session lock screen), and under LightDM (whose greeter runs as `lightdm`) the home of the
+/// account it logs in, when the greeter may read it.
+fn wallpaper_homes(cfg: &Config, under_lightdm: bool) -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).into_iter().collect();
+    if under_lightdm {
+        let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
+        let user = lightdm::pick_user(&cfg.user, &Default::default(), &passwd);
+        let home = user.and_then(|u| passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|f| f.len() > 5 && f[0] == u).map(|f| PathBuf::from(f[5])));
+        homes.extend(home.filter(|h| !homes.contains(h)));
+    }
+    homes
 }
 
 /// `--session`: the lock screen of this session, one at a time.

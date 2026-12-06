@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-greeter-ui = { path = "../greeter-ui" }
+greeter-ui = { path = "../greeter-ui", default-features = false }
 zbus = "5"
 x11rb = { version = "0.13", features = ["screensaver", "dpms"] }
 nix = "0.23"

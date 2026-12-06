@@ -1,203 +1,333 @@
-//! What the status line shows, read from sysfs (no daemons, no D-Bus).
+//! The network and the battery, from sysfs and procfs: no daemons, no D-Bus,
+//! cheap enough to read once a second.
+//!
+//! The same file is in retrobox-overlay (`src/system/status.rs`):
+//! the overlay and the lock screen read and show both alike. Change both.
 
-use chrono::{Datelike, Local};
-use nix::time::{clock_gettime, ClockId};
-use nix::sys::time::TimeValLike;
-use std::{fs, path::Path, time::Duration};
+use std::fs;
+use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+const NET_DIR: &str = "/sys/class/net";
+const POWER_DIR: &str = "/sys/class/power_supply";
+const WIRELESS: &str = "/proc/net/wireless";
+/// The best link quality `/proc/net/wireless` reports.
+const MAX_QUALITY: f32 = 70.0;
+
+/// How the computer is connected; a cable wins over Wi-Fi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Network {
+    Wired,
+    /// The signal, 0 to 1 (None: unknown).
+    Wifi(Option<f32>),
+    /// Network hardware, but no connection.
+    Offline,
+}
+
+/// The computer's battery (all of them, as one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u8,
+    /// On external power: charging, or full (or held back by a charge
+    /// limit) with the charger in.
     pub charging: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Net {
-    Down,
-    Wifi,
-    Wired,
-}
-
-#[derive(Clone, Debug)]
+/// What the status line shows.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Status {
-    pub clock: String,
-    pub date: String,
+    /// None: no network hardware (nothing to show).
+    pub network: Option<Network>,
+    /// None: no battery (a desktop computer).
     pub battery: Option<Battery>,
-    pub net: Net,
 }
 
 impl Status {
-    pub fn read(clock_format: &str, lang: &str) -> Self {
-        let now = Local::now();
+    pub fn read() -> Self {
         Self {
-            clock: now.format(clock_format).to_string(),
-            date: date_text(lang, now.weekday().num_days_from_monday(), now.day(), now.month()),
-            battery: battery(Path::new("/sys/class/power_supply")),
-            net: net(Path::new("/sys/class/net")),
+            network: network(
+                Path::new(NET_DIR),
+                fs::read_to_string(WIRELESS).ok().as_deref(),
+            ),
+            battery: battery(Path::new(POWER_DIR)),
         }
     }
 }
 
-/// How far CLOCK_BOOTTIME and CLOCK_REALTIME are ahead of CLOCK_MONOTONIC (which stops while the
-/// machine sleeps), added: it grows with every suspend in which either of them goes on. Both,
-/// because the Switch's L4T kernel does not move CLOCK_BOOTTIME on a suspend (nx-debian's
-/// power-button found that out); the real-time clock is set from the RTC at the resume.
-/// Only its jumps mean anything: a step of the clock is a false alarm at worst.
-pub fn suspended_total() -> Duration {
-    let nanos = |c| clock_gettime(c).map(|t| t.num_nanoseconds()).unwrap_or(0);
-    let mono = nanos(ClockId::CLOCK_MONOTONIC);
-    let gap = (nanos(ClockId::CLOCK_BOOTTIME) - mono) + (nanos(ClockId::CLOCK_REALTIME) - mono);
-    Duration::from_nanos(gap.max(0) as u64)
+fn read(path: &Path) -> String {
+    fs::read_to_string(path)
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_default()
 }
 
-fn read_trim(p: &Path) -> Option<String> {
-    fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+fn number(path: &Path) -> Option<u64> {
+    read(path).parse().ok()
 }
 
-/// The machine's own battery. A controller's (`scope = Device`) is left out.
-pub fn battery(root: &Path) -> Option<Battery> {
-    let mut dirs: Vec<_> = fs::read_dir(root).ok()?.flatten().map(|e| e.path()).collect();
-    dirs.sort();
-    for d in dirs {
-        if read_trim(&d.join("type")).as_deref() != Some("Battery") {
+/// The physical interfaces (with a device behind them, unlike `lo`,
+/// bridges, VPNs or containers' links), and whether one is up with a link:
+/// a cable first, else the Wi-Fi with its signal (`wireless`: the text of
+/// `/proc/net/wireless`).
+pub fn network(dir: &Path, wireless: Option<&str>) -> Option<Network> {
+    let mut any = false;
+    let mut wifi_up = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let iface = entry.path();
+        if !iface.join("device").exists() {
             continue;
         }
-        if read_trim(&d.join("scope")).as_deref() == Some("Device") {
-            continue;
-        }
-        let Some(percent) = read_trim(&d.join("capacity")).and_then(|s| s.parse::<u32>().ok()) else {
-            continue;
+        any = true;
+        // `unknown`: drivers that do not track it; then the carrier says
+        let up = match read(&iface.join("operstate")).as_str() {
+            "up" | "unknown" => read(&iface.join("carrier")) == "1",
+            _ => false,
         };
-        let charging = matches!(
-            read_trim(&d.join("status")).as_deref(),
-            Some("Charging") | Some("Full")
-        );
-        return Some(Battery { percent: percent.min(100) as u8, charging });
-    }
-    None
-}
-
-/// First interface (but `lo`) with link: wireless if it has a `wireless` directory.
-pub fn net(root: &Path) -> Net {
-    let Ok(rd) = fs::read_dir(root) else { return Net::Down };
-    let mut best = Net::Down;
-    for e in rd.flatten() {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name == "lo" {
-            continue;
-        }
-        let p = e.path();
-        let up = read_trim(&p.join("operstate")).as_deref() == Some("up")
-            || (read_trim(&p.join("operstate")).as_deref() == Some("unknown")
-                && read_trim(&p.join("carrier")).as_deref() == Some("1"));
         if !up {
             continue;
         }
-        if p.join("wireless").exists() || p.join("phy80211").exists() {
-            return Net::Wifi;
+        if !(iface.join("wireless").exists() || iface.join("phy80211").exists()) {
+            return Some(Network::Wired);
         }
-        best = Net::Wired;
+        let name = entry.file_name();
+        let signal = wireless.and_then(|text| parse_wireless(text, &name.to_string_lossy()));
+        wifi_up = Some(Network::Wifi(signal));
     }
-    best
+    wifi_up.or(any.then_some(Network::Offline))
 }
 
-const DAYS_ES: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
-const DAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const MONTHS_ES: [&str; 12] = [
-    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
-    "octubre", "noviembre", "diciembre",
-];
-const MONTHS_EN: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
-];
-
-/// `domingo, 29 de noviembre` / `Sunday, November 29`.
-pub fn date_text(lang: &str, weekday_mon0: u32, day: u32, month: u32) -> String {
-    let (w, m) = (weekday_mon0 as usize % 7, (month as usize + 11) % 12);
-    match lang {
-        "es" => format!("{}, {} de {}", DAYS_ES[w], day, MONTHS_ES[m]),
-        _ => format!("{}, {} {}", DAYS_EN[w], MONTHS_EN[m], day),
-    }
+/// `wlan0: 0000   54.  -56.  -256 ...`: the link quality, 0 to 1.
+fn parse_wireless(text: &str, iface: &str) -> Option<f32> {
+    let line = text.lines().find(|line| {
+        line.trim_start()
+            .strip_prefix(iface)
+            .is_some_and(|rest| rest.starts_with(':'))
+    })?;
+    let quality: f32 = line
+        .split_whitespace()
+        .nth(2)?
+        .trim_end_matches('.')
+        .parse()
+        .ok()?;
+    Some((quality / MAX_QUALITY).clamp(0.0, 1.0))
 }
 
-/// Shown above the clock when LightDM brought the greeter up as a lock screen.
-pub fn locked_text(lang: &str) -> &'static str {
-    match lang {
-        "es" => "Pantalla bloqueada",
-        _ => "Locked",
+/// The computer's own batteries as one (a controller's, scope `Device`, is
+/// not one of them): their charge added up when they say it in energy or
+/// in charge, else the mean of their percentages.
+pub fn battery(dir: &Path) -> Option<Battery> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    let (mut now, mut full, mut amounts) = (0_u64, 0_u64, true);
+    let (mut percents, mut count) = (0_u32, 0_u32);
+    let (mut charging, mut discharging, mut held) = (false, false, false);
+    // whether a charger says if it is in, and whether one is
+    let (mut charger, mut mains) = (false, false);
+    for supply in &entries {
+        if read(&supply.join("scope")) == "Device" {
+            continue;
+        }
+        match read(&supply.join("type")).as_str() {
+            "Battery" => {}
+            // the charger (a laptop's AC, the Switch's USB-C)
+            "Mains" | "USB" => {
+                charger = true;
+                mains |= read(&supply.join("online")) == "1";
+                continue;
+            }
+            _ => continue,
+        }
+        let Some(percent) = number(&supply.join("capacity")) else {
+            continue;
+        };
+        percents += percent.min(100) as u32;
+        count += 1;
+        let amount = |kind: &str| {
+            number(&supply.join(format!("{kind}_now")))
+                .zip(number(&supply.join(format!("{kind}_full"))))
+                .filter(|&(_, full)| full > 0)
+        };
+        match amount("energy").or_else(|| amount("charge")) {
+            Some((n, f)) if amounts => (now, full) = (now + n.min(f), full + f),
+            _ => amounts = false,
+        }
+        match read(&supply.join("status")).as_str() {
+            "Charging" => charging = true,
+            "Discharging" => discharging = true,
+            "Full" | "Not charging" => held = true,
+            _ => {}
+        }
     }
-}
-
-/// The login screen's line: how to go on (`presses` of one button, as at the lock screen).
-pub fn hint_text(lang: &str, presses: u32) -> String {
-    let es = lang == "es";
-    match presses {
-        0 | 1 => if es { "Pulsa un botón para continuar" } else { "Press a button to continue" }.into(),
-        3 if es => "Pulsa el mismo botón tres veces".into(),
-        3 => "Press the same button three times".into(),
-        n if es => format!("Pulsa el mismo botón {n} veces"),
-        n => format!("Press the same button {n} times"),
+    if count == 0 {
+        return None;
     }
+    let percent = if amounts && count > 1 {
+        ((now * 100 + full / 2) / full) as u32
+    } else {
+        (percents + count / 2) / count
+    };
+    Some(Battery {
+        percent: percent.min(100) as u8,
+        charging: charging || (held && !discharging && (mains || !charger)),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
-    #[test]
-    fn suspended_total_does_not_jump_without_a_suspend() {
-        // three clocks read one after another differ by nanoseconds, not by a resume's seconds
-        let a = suspended_total();
-        let b = suspended_total();
-        let d = if b > a { b - a } else { a - b };
-        assert!(d < Duration::from_millis(100), "{d:?}");
-        assert!(a > Duration::ZERO, "the real-time clock is ahead of the monotonic one");
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rbx-status-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
-    #[test]
-    fn the_hint_says_how_many_presses() {
-        assert_eq!(hint_text("es", 3), "Pulsa el mismo botón tres veces");
-        assert_eq!(hint_text("en", 2), "Press the same button 2 times");
-        assert_eq!(hint_text("en", 1), "Press a button to continue");
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(date_text("es", 6, 29, 11), "domingo, 29 de noviembre");
-        assert_eq!(date_text("en", 6, 29, 11), "Sunday, November 29");
-        assert_eq!(date_text("es", 0, 1, 1), "lunes, 1 de enero");
-    }
-
-    fn mk(root: &Path, name: &str, files: &[(&str, &str)]) {
-        let d = root.join(name);
-        fs::create_dir_all(&d).unwrap();
-        for (k, v) in files {
-            fs::write(d.join(k), v).unwrap();
+    fn supply(root: &Path, name: &str, files: &[(&str, &str)]) {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        for (file, text) in files {
+            fs::write(dir.join(file), format!("{text}\n")).unwrap();
         }
     }
 
     #[test]
-    fn battery_skips_controllers() {
-        let t = std::env::temp_dir().join(format!("gui-bat-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&t);
-        mk(&t, "hid-pad", &[("type", "Battery\n"), ("scope", "Device\n"), ("capacity", "10\n")]);
-        mk(&t, "BAT0", &[("type", "Battery\n"), ("capacity", "87\n"), ("status", "Charging\n")]);
-        assert_eq!(battery(&t), Some(Battery { percent: 87, charging: true }));
-        let _ = fs::remove_dir_all(&t);
+    fn wireless_quality() {
+        let text = "Inter-| sta-|   Quality        |   Discarded packets\n \
+                    face | tus | link level noise |  nwid  crypt   frag\n \
+                    wlp2s0: 0000   56.  -54.  -256        0      0      0\n";
+        assert_eq!(parse_wireless(text, "wlp2s0"), Some(0.8));
+        assert_eq!(parse_wireless(text, "wlp2"), None);
+        assert_eq!(parse_wireless(text, "wlan0"), None);
     }
 
     #[test]
-    fn net_kinds() {
-        let t = std::env::temp_dir().join(format!("gui-net-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&t);
-        mk(&t, "lo", &[("operstate", "unknown\n"), ("carrier", "1\n")]);
-        mk(&t, "eth0", &[("operstate", "down\n")]);
-        assert_eq!(net(&t), Net::Down);
-        mk(&t, "wlan0", &[("operstate", "up\n")]);
-        fs::create_dir_all(t.join("wlan0/wireless")).unwrap();
-        assert_eq!(net(&t), Net::Wifi);
-        let _ = fs::remove_dir_all(&t);
+    fn cable_wins() {
+        let dir = scratch("net");
+        let iface = |name: &str, state: &str, carrier: bool, wireless: bool| {
+            let path = dir.join(name);
+            fs::create_dir_all(path.join("device")).unwrap();
+            if wireless {
+                fs::create_dir_all(path.join("wireless")).unwrap();
+            }
+            fs::write(path.join("operstate"), format!("{state}\n")).unwrap();
+            fs::write(path.join("carrier"), if carrier { "1\n" } else { "0\n" }).unwrap();
+        };
+        fs::create_dir_all(dir.join("lo")).unwrap();
+        assert_eq!(network(&dir, None), None, "no hardware: nothing to show");
+        iface("wlan0", "up", true, true);
+        let wireless = "wlan0: 0000   35.  -60.  -256  0 0 0\n";
+        assert_eq!(
+            network(&dir, Some(wireless)),
+            Some(Network::Wifi(Some(0.5)))
+        );
+        iface("enp3s0", "unknown", true, false);
+        assert_eq!(
+            network(&dir, None),
+            Some(Network::Wired),
+            "unknown + carrier is up"
+        );
+        iface("enp3s0", "down", false, false);
+        iface("wlan0", "dormant", true, true);
+        assert_eq!(network(&dir, None), Some(Network::Offline));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn controllers_are_left_out_and_batteries_add_up() {
+        let dir = scratch("bat");
+        supply(
+            &dir,
+            "hid-pad",
+            &[("type", "Battery"), ("scope", "Device"), ("capacity", "10")],
+        );
+        assert_eq!(battery(&dir), None);
+        supply(
+            &dir,
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("capacity", "90"),
+                ("status", "Discharging"),
+                ("energy_now", "45000000"),
+                ("energy_full", "50000000"),
+            ],
+        );
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 90,
+                charging: false
+            })
+        );
+        supply(
+            &dir,
+            "BAT1",
+            &[
+                ("type", "Battery"),
+                ("capacity", "10"),
+                ("status", "Discharging"),
+                ("energy_now", "1500000"),
+                ("energy_full", "15000000"),
+            ],
+        );
+        // 46.5 of 65 Wh, not the mean of 90 and 10
+        assert_eq!(battery(&dir).map(|b| b.percent), Some(72));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn charging_full_and_held_back() {
+        let dir = scratch("chg");
+        supply(
+            &dir,
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("capacity", "8"),
+                ("status", "Charging"),
+            ],
+        );
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 8,
+                charging: true
+            })
+        );
+        supply(
+            &dir,
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("capacity", "8"),
+                ("status", "Discharging"),
+            ],
+        );
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 8,
+                charging: false
+            })
+        );
+        // a charge limit: "Not charging", the charger in
+        supply(
+            &dir,
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("capacity", "80"),
+                ("status", "Not charging"),
+            ],
+        );
+        supply(&dir, "AC", &[("type", "Mains"), ("online", "1")]);
+        assert!(battery(&dir).unwrap().charging);
+        supply(&dir, "AC", &[("type", "Mains"), ("online", "0")]);
+        assert!(!battery(&dir).unwrap().charging, "the charger out");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

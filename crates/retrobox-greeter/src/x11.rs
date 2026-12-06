@@ -3,17 +3,11 @@
 //! without it, a normal window of the given size, to try it under Xephyr or a WM.
 
 use crate::keys::{Keys, RawKey};
-use greeter_ui::{
-    backlight::Backlight,
-    driver::Driver,
-    lock::Input,
-    Config, Renderer,
-};
+use greeter_ui::{backlight::Backlight, driver::Driver, lock::Input, Canvas, Config, Rect, Renderer};
 use std::{
     error::Error,
     time::{Duration, Instant},
 };
-use tiny_skia::Pixmap;
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::dpms::{ConnectionExt as _, DPMSMode},
@@ -82,11 +76,22 @@ pub fn run(
         return Err("only 32 bpp little-endian TrueColor visuals are supported".into());
     }
 
-    let (w, h) = if fullscreen {
-        (u32::from(screen.width_in_pixels), u32::from(screen.height_in_pixels))
+    // LightDM's X server is the greeter's: its output and mode are the config's (`display`,
+    // `resolution`). Anywhere else, the screen as it is.
+    let whole = (0, 0, screen.width_in_pixels, screen.height_in_pixels);
+    let area = if !fullscreen {
+        (0, 0, size.0 as u16, size.1 as u16)
+    } else if opts.own_server {
+        crate::outputs::apply(&conn, screen.root, &cfg.display, cfg.resolution)
+            .unwrap_or_else(|e| {
+                eprintln!("retrobox-greeter: RandR: {e}");
+                None
+            })
+            .unwrap_or(whole)
     } else {
-        size
+        whole
     };
+    let (w, h) = (u32::from(area.2), u32::from(area.3));
 
     let win = conn.generate_id()?;
     let mut aux = CreateWindowAux::new()
@@ -108,10 +113,10 @@ pub fn run(
         COPY_DEPTH_FROM_PARENT,
         win,
         screen.root,
-        0,
-        0,
-        w as u16,
-        h as u16,
+        area.0,
+        area.1,
+        area.2,
+        area.3,
         0,
         WindowClass::INPUT_OUTPUT,
         0,
@@ -136,7 +141,7 @@ pub fn run(
     }
 
     let max_bytes = conn.maximum_request_bytes().saturating_sub(64);
-    let pix = Pixmap::new(w, h).ok_or("bad size")?;
+    let canvas = Canvas::new(w, h).ok_or("bad size")?;
     let buf = vec![0u8; (w * h * 4) as usize];
     let win = Win { id: win, gc, depth: screen.root_depth, max_bytes, delete };
 
@@ -144,7 +149,7 @@ pub fn run(
     let mut dark = Dark { screen: Backlight::new(), dpms: false };
     dark.screen.force_on(); // an earlier greeter may have died with it off
     greeter_ui::term::install();
-    let result = event_loop(&conn, &win, cfg, renderer, opts, on_confirm, &mut dark, pix, buf);
+    let result = event_loop(&conn, &win, cfg, renderer, opts, on_confirm, &mut dark, canvas, buf);
     dark.wake(&conn);
     result
 }
@@ -253,12 +258,12 @@ fn event_loop(
     opts: Opts,
     on_confirm: &mut dyn FnMut() -> Confirm,
     dark: &mut Dark,
-    mut pix: Pixmap,
+    mut canvas: Canvas,
     mut buf: Vec<u8>,
 ) -> Res<bool> {
     let start = Instant::now();
     let mut keys = Keys::default();
-    let (mut cur_w, mut cur_h) = (pix.width(), pix.height());
+    let (mut cur_w, mut cur_h) = canvas.size();
     // The login and the lock screen's rules, the pads and the status: shared with Wayland's.
     let mut driver = Driver::new(cfg, opts.locked, opts.error, (cur_w, cur_h), start);
     // In-session lock: the rest of the session stays behind and nothing of it may be reached.
@@ -295,11 +300,12 @@ fn event_loop(
                     Input::Activity
                 }),
                 Event::VisibilityNotify(_) if opts.session => raise(conn, win.id),
+                Event::Expose(_) => canvas.invalidate(),
                 Event::ClientMessage(m) if opts.closable && m.data.as_data32()[0] == win.delete => return Ok(false),
                 Event::ConfigureNotify(c) => {
                     let (nw, nh) = (u32::from(c.width), u32::from(c.height));
                     if (nw, nh) != (cur_w, cur_h) && nw > 0 && nh > 0 {
-                        pix = Pixmap::new(nw, nh).ok_or("bad size")?;
+                        canvas = Canvas::new(nw, nh).ok_or("bad size")?;
                         buf = vec![0u8; (nw * nh * 4) as usize];
                         (cur_w, cur_h) = (nw, nh);
                         driver.set_size(nw, nh);
@@ -328,7 +334,7 @@ fn event_loop(
             inputs.push(Input::Press(u32::from(code)));
         }
 
-        let step = driver.step(cfg, inputs, now);
+        let step = driver.step(inputs, now);
         if step.pads_used && last_x_reset.elapsed() >= Duration::from_secs(1) {
             // To X they are no input: its screen saver would black the screen out under a player
             // and, once on, stay on whatever the pad did. Each use counts as input to X.
@@ -345,7 +351,7 @@ fn event_loop(
             match on_confirm() {
                 Confirm::Done => return Ok(true),
                 Confirm::Abort(msg) => return Err(msg.into()),
-                Confirm::Retry(msg) => driver.refused(cfg, msg, Instant::now()),
+                Confirm::Retry(msg) => driver.refused(msg, Instant::now()),
             }
         }
 
@@ -355,16 +361,13 @@ fn event_loop(
             continue;
         }
 
-        renderer.render_into(&mut pix, cfg, driver.status(), driver.view(now), driver.seconds(now));
-        // tiny-skia is RGBA, the server wants BGRX.
-        for (d, s) in buf.chunks_exact_mut(4).zip(pix.data().chunks_exact(4)) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = 0;
+        // Nothing changed (the lock screen between two seconds): nothing to send.
+        // Only what changed is sent (the pulsing hint: a strip of the screen).
+        if let Some(r) = renderer.draw(&mut canvas, cfg, driver.info(), driver.view(now), driver.seconds(now), now) {
+            canvas.write_bgra(r, 0, &mut buf, true);
+            put(conn, win, r, &buf)?;
+            conn.flush()?;
         }
-        put(conn, win.id, win.gc, win.depth, cur_w, cur_h, &buf, win.max_bytes)?;
-        conn.flush()?;
         if !tried_hold {
             tried_hold = true;
             _shown_hold = greeter_ui::session_lock::hold().unwrap_or_else(|e| {
@@ -382,33 +385,24 @@ fn event_loop(
     }
 }
 
-/// PutImage in strips that fit the server's maximum request size.
-#[allow(clippy::too_many_arguments)]
-fn put(
-    conn: &impl Connection,
-    win: u32,
-    gc: u32,
-    depth: u8,
-    w: u32,
-    h: u32,
-    buf: &[u8],
-    max_bytes: usize,
-) -> Res<()> {
-    let row = (w * 4) as usize;
-    let rows_per = (max_bytes / row).clamp(1, h as usize);
+/// PutImage of `r` (its rows packed in `buf`), in strips that fit the server's maximum request
+/// size.
+fn put(conn: &impl Connection, win: &Win, r: Rect, buf: &[u8]) -> Res<()> {
+    let row = r.w as usize * 4;
+    let rows_per = (win.max_bytes / row).clamp(1, r.h as usize);
     let mut y = 0usize;
-    while y < h as usize {
-        let n = rows_per.min(h as usize - y);
+    while y < r.h as usize {
+        let n = rows_per.min(r.h as usize - y);
         conn.put_image(
             ImageFormat::Z_PIXMAP,
-            win,
-            gc,
-            w as u16,
+            win.id,
+            win.gc,
+            r.w as u16,
             n as u16,
+            r.x as i16,
+            (r.y as usize + y) as i16,
             0,
-            y as i16,
-            0,
-            depth,
+            win.depth,
             &buf[y * row..(y + n) * row],
         )?;
         y += n;

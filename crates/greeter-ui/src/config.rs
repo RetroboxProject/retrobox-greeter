@@ -12,10 +12,22 @@ pub struct Config {
     pub background: [u8; 3],
     pub foreground: [u8; 3],
     pub accent: [u8; 3],
-    /// Font used for everything; empty = look in the usual system places.
+    /// Font used for everything; empty = Noto Sans (else DejaVu or Liberation).
     pub font: String,
-    /// `strftime` format of the big clock.
+    /// `strftime` format of the big clock's time; empty = the overlay's (`%H:%M:%S`).
     pub clock_format: String,
+    /// `strftime` format of the date under it; empty = the language's (the overlay's).
+    pub date_format: String,
+    /// A picture's file name in the wallpaper folders, `carousel` or `carousel-kenburns`; none (or
+    /// a name that is not there) = the plain `background`.
+    pub wallpaper: Wallpaper,
+    /// Carousel: seconds each picture stays.
+    pub wallpaper_interval: u32,
+    /// LightDM's greeter: the output it shows on (the others are turned off): its RandR name
+    /// (`HDMI-1`, `DSI-1`...), or `auto`, the only one or the leftmost.
+    pub display: String,
+    /// LightDM's greeter: that output's mode, `WIDTHxHEIGHT[@RATE]`, or `auto`, the largest.
+    pub resolution: Resolution,
     /// `es`, `en`; empty = from `LC_ALL`/`LANG`.
     pub lang: String,
     /// Login screen: replaces the translated "Press the same button three times" line.
@@ -62,10 +74,15 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             background: [0x23, 0x27, 0x2e],
-            foreground: [0xf2, 0xf4, 0xf7],
+            foreground: [0xff, 0xff, 0xff],
             accent: [0x00, 0xc3, 0xe3],
             font: String::new(),
-            clock_format: "%H:%M".into(),
+            clock_format: String::new(),
+            date_format: String::new(),
+            wallpaper: Wallpaper::None,
+            wallpaper_interval: 30,
+            display: AUTO.into(),
+            resolution: Resolution::Auto,
             lang: String::new(),
             hint: String::new(),
             user: String::new(),
@@ -111,7 +128,15 @@ impl Config {
                 "foreground" => set_color(&mut self.foreground, v),
                 "accent" => set_color(&mut self.accent, v),
                 "font" => self.font = v.into(),
-                "clock_format" if !v.is_empty() => self.clock_format = v.into(),
+                "clock_format" => self.clock_format = v.into(),
+                "date_format" => self.date_format = v.into(),
+                "wallpaper" => self.wallpaper = Wallpaper::parse(v),
+                "wallpaper_interval" => set_num(&mut self.wallpaper_interval, v, 3, 86_400),
+                "display" => self.display = if v.is_empty() { AUTO.into() } else { v.into() },
+                "resolution" => match Resolution::parse(v) {
+                    Some(r) => self.resolution = r,
+                    None => eprintln!("retrobox-greeter: resolution = {v}: auto or WIDTHxHEIGHT[@RATE]"),
+                },
                 "lang" => self.lang = v.into(),
                 "hint" => self.hint = v.into(),
                 "user" => self.user = v.into(),
@@ -139,9 +164,9 @@ impl Config {
         }
     }
 
-    /// Two-letter language: the configured one, else the environment's, else `en`.
-    pub fn language(&self) -> String {
-        let raw = if self.lang.is_empty() {
+    /// The configured language, else the environment's (`es_ES.UTF-8`), as it is written.
+    pub fn locale(&self) -> String {
+        if self.lang.is_empty() {
             ["LC_ALL", "LC_MESSAGES", "LANG"]
                 .iter()
                 .filter_map(|k| std::env::var(k).ok())
@@ -149,8 +174,12 @@ impl Config {
                 .unwrap_or_default()
         } else {
             self.lang.clone()
-        };
-        let code: String = raw.chars().take(2).collect::<String>().to_lowercase();
+        }
+    }
+
+    /// Two-letter language: the configured one, else the environment's, else `en`.
+    pub fn language(&self) -> String {
+        let code: String = self.locale().chars().take(2).collect::<String>().to_lowercase();
         if code.len() == 2 { code } else { "en".into() }
     }
 }
@@ -161,6 +190,57 @@ fn set_num<T: std::str::FromStr + PartialOrd + Copy>(out: &mut T, v: &str, lo: T
         if n >= lo && n <= hi {
             *out = n;
         }
+    }
+}
+
+/// What `wallpaper =` asks for.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Wallpaper {
+    /// No key, or a name that is not a picture: the plain background.
+    #[default]
+    None,
+    /// One picture, by its file name.
+    File(String),
+    /// All of them in turn (`carousel`), panning and zooming (`carousel-kenburns`).
+    Carousel { kenburns: bool },
+}
+
+impl Wallpaper {
+    pub fn parse(v: &str) -> Self {
+        match v.to_ascii_lowercase().as_str() {
+            "" => Self::None,
+            "carousel" => Self::Carousel { kenburns: false },
+            "carousel-kenburns" => Self::Carousel { kenburns: true },
+            _ => Self::File(v.to_owned()),
+        }
+    }
+}
+
+/// `display` and `resolution` when nothing is asked for.
+pub const AUTO: &str = "auto";
+
+/// The mode LightDM's greeter sets on its output (`resolution`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Resolution {
+    /// The output's largest mode (the highest rate among those).
+    Auto,
+    /// This size, at this rate (Hz) if given, else the highest the output has at that size.
+    Size(u32, u32, Option<f32>),
+}
+
+impl Resolution {
+    pub fn parse(v: &str) -> Option<Self> {
+        let v = v.trim().to_ascii_lowercase();
+        if v.is_empty() || v == AUTO {
+            return Some(Self::Auto);
+        }
+        let (size, rate) = match v.split_once('@') {
+            Some((size, rate)) => (size, Some(rate.trim_end_matches("hz").parse::<f32>().ok().filter(|r| *r > 0.0)?)),
+            None => (v.as_str(), None),
+        };
+        let (w, h) = size.split_once('x')?;
+        let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+        (w > 0 && h > 0).then_some(Self::Size(w, h, rate))
     }
 }
 
@@ -196,12 +276,36 @@ mod tests {
     #[test]
     fn parses_keys_and_ignores_junk() {
         let mut c = Config::default();
-        c.apply("[greeter]\n# x\nbackground = #102030\nshow_date=off\nnope\nuser = pi\nsession=retrobox\nclock_format = %H:%M:%S\nswap_ab = yes\nforeground=zzz"); // swap_ab: gone, ignored like any unknown key
+        c.apply("[greeter]\n# x\nbackground = #102030\nshow_date=off\nnope\nuser = pi\nsession=retrobox\nclock_format = %H:%M\nswap_ab = yes\nforeground=zzz"); // swap_ab: gone, ignored like any unknown key
         assert_eq!(c.background, [0x10, 0x20, 0x30]);
         assert!(!c.show_date);
         assert_eq!((c.user.as_str(), c.session.as_str()), ("pi", "retrobox"));
-        assert_eq!(c.clock_format, "%H:%M:%S");
+        assert_eq!(c.clock_format, "%H:%M");
         assert_eq!(c.foreground, Config::default().foreground);
+    }
+
+    #[test]
+    fn choices() {
+        assert_eq!(Wallpaper::parse(""), Wallpaper::None);
+        assert_eq!(Wallpaper::parse("Carousel"), Wallpaper::Carousel { kenburns: false });
+        assert_eq!(Wallpaper::parse("carousel-kenburns"), Wallpaper::Carousel { kenburns: true });
+        assert_eq!(Wallpaper::parse("Beach.JPG"), Wallpaper::File("Beach.JPG".into()));
+    }
+
+    #[test]
+    fn wallpaper_display_and_resolution() {
+        let mut c = Config::default();
+        assert_eq!((c.wallpaper.clone(), c.display.as_str(), c.resolution), (Wallpaper::None, "auto", Resolution::Auto));
+        c.apply("wallpaper = carousel-kenburns\nwallpaper_interval = 12\ndisplay = HDMI-1\nresolution = 1280x720@59.94");
+        assert_eq!(c.wallpaper, Wallpaper::Carousel { kenburns: true });
+        assert_eq!(c.wallpaper_interval, 12);
+        assert_eq!((c.display.as_str(), c.resolution), ("HDMI-1", Resolution::Size(1280, 720, Some(59.94))));
+        c.apply("wallpaper = beach.jpg\nwallpaper_interval = 1\ndisplay =\nresolution = huge\nresolution = 1920X1080");
+        assert_eq!(c.wallpaper, Wallpaper::File("beach.jpg".into()));
+        assert_eq!(c.wallpaper_interval, 12, "too short: kept");
+        assert_eq!((c.display.as_str(), c.resolution), ("auto", Resolution::Size(1920, 1080, None)));
+        c.apply("resolution = auto\nwallpaper =");
+        assert_eq!((c.resolution, c.wallpaper.clone()), (Resolution::Auto, Wallpaper::None));
     }
 
     #[test]

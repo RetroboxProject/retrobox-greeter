@@ -46,6 +46,7 @@ install -Dm755 data/session.d/70-retrobox-power-manager "$ROOT/session.d/70-retr
 install -Dm644 data/greeter.ini "$ROOT/share/greeter.ini"
 install -Dm644 README.md "$ROOT/README.md"
 install -Dm644 LICENSE "$ROOT/LICENSE"
+install -Dm644 -t "$ROOT/share/icons-licenses" assets/icons/NOTICE assets/icons/LICENSE-remixicon assets/icons/LICENSE-lucide
 sed -e "s/@VERSION@/${VERSION}/" -e "s/@ARCH@/${ARCH}/" component.ini > "$ROOT/component.ini"
 chmod 644 "$ROOT/component.ini"
 printf '%s\n' "$VERSION" > "$ROOT/VERSION"

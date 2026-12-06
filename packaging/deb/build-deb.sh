@@ -54,6 +54,7 @@ install -Dm644 data/xgreeters/retrobox-greeter.desktop "$STAGE/usr/share/xgreete
 install -Dm644 data/lightdm.conf.d/50-retrobox-greeter.conf \
     "$STAGE/usr/share/retrobox-greeter/examples/50-retrobox-greeter.conf"
 install -Dm644 packaging/deb/copyright "$STAGE/usr/share/doc/retrobox-greeter/copyright"
+install -d "$STAGE/usr/share/retrobox/greeter/wallpapers"
 
 mkdir -p "$STAGE/DEBIAN"
 # retrobox-lock's files, which retrobox-power-manager replaced, are taken away on upgrade (unless
@@ -74,7 +75,7 @@ Priority: optional
 Maintainer: Manu Romero <manu4.2012@gmail.com>
 Homepage: https://github.com/RetroboxProject/retrobox-greeter
 Installed-Size: $(du -sk "$STAGE" | cut -f1)
-Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, fonts-dejavu-core | fonts-noto-core | fonts-liberation
+Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, fonts-noto-core | fonts-dejavu-core | fonts-liberation
 Recommends: systemd
 Suggests: lightdm, wlopm
 Breaks: retrobox-session-openbox (<< 0.2~), retrobox-session-labwc (<< 0.2~)

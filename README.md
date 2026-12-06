@@ -1,8 +1,9 @@
 # retrobox-greeter
 
 A no-password greeter, lock screen and power manager in the style of the Switch's lock screen
-and of [retrobox-overlay](https://github.com/RetroboxProject/retrobox-overlay): a plain background,
-the time, the battery and the network. No password. Three programs:
+and of [retrobox-overlay](https://github.com/RetroboxProject/retrobox-overlay): a plain background
+or wallpapers, the time, the battery and the network, laid out as the overlay lays them out. No
+password. Three programs:
 
 - **`retrobox-greeter`** as LightDM's greeter: the same button three times (or a swipe) logs in, and with LightDM's
   `lock-screen` hint it is the lock screen of the sessions LightDM started (X11 or Wayland), on its own VT.
@@ -18,10 +19,13 @@ protocol is tested against a fake daemon, not yet against a real LightDM.
 
 ## Layout
 
-- `crates/greeter-ui`: drawing (tiny-skia + fontdue), sysfs status, `greeter.ini`, the lock screen's rules
-  (`lock.rs`, `gesture.rs`), gamepads, input activity, the backlight and the lock file. No windowing.
-- `crates/retrobox-greeter`: the X11 window (`x11.rs`), the Wayland layer surface (`wayland.rs`) and the
-  LightDM protocol (`lightdm.rs`).
+- `crates/greeter-ui`: drawing (tiny-skia + fontdue: `render.rs`, `wallpaper.rs`, `shadow.rs`, `font.rs`,
+  `clock.rs`, `icons.rs`, `battery.rs`), the battery and network status (`status.rs`), `greeter.ini`, the lock
+  screen's rules (`lock.rs`, `gesture.rs`), gamepads, input activity, the backlight and the lock file. No
+  windowing. The drawing is behind the `screen` feature (on by default; the power manager leaves it out).
+- `crates/retrobox-greeter`: the X11 window (`x11.rs`), the outputs of LightDM's X server (`outputs.rs`), the
+  Wayland layer surface (`wayland.rs`) and the LightDM protocol (`lightdm.rs`).
+- `assets/icons`: the network icons (the overlay's, see `assets/icons/NOTICE`).
 - `crates/retrobox-power-manager`: logind, idleness, the screen off, org.freedesktop.ScreenSaver.
 - `data/session.d`: the session step that starts the power manager; `data/releases.d`: the repository for
   `retrobox-update`; `component.ini`: the component's manifest.
@@ -114,6 +118,29 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
 - `retrobox-power-manager --now` puts the lock screen up at once; `--status` prints what it sees every second
   (input, inhibitors, lock), and changes nothing.
 
+## The screen
+
+The same as retrobox-overlay's, at the same places of the screen: the time and the date at the top left, and at
+the top right the network icon (Ethernet, Wi-Fi by signal, or none) and the battery with its percentage (red at
+15 % or less, a bolt while charging). `src/system/status.rs` and `src/ui/battery.rs` of the overlay are the
+same files as `crates/greeter-ui/src/status.rs` and `battery.rs` here: change both. Text and icons are white
+(`foreground`) with a soft shadow, so they read on light wallpapers; the font is Noto Sans.
+
+**Wallpapers** (`wallpaper =`): from `/usr/share/retrobox/greeter/wallpapers`,
+`/usr/local/share/retrobox/greeter/wallpapers` and `~/.local/share/retrobox/wallpapers` (the greeter's
+`$HOME`, and under LightDM also the home of the user it logs in), jpg, png, webp or bmp; a later folder wins
+on the same name. A file name shows that one; `carousel` all of them in a shuffled order,
+`wallpaper_interval` seconds each with a 0.8 s fade between them; `carousel-kenburns` the same, each one
+slowly moving and zooming at random. Pictures are decoded in a thread and scaled down once to what the
+screen needs. Without the key, or with a file that is not there, the plain `background`. Ken Burns redraws the
+whole screen every frame (some 7 ms a frame at 1080p on a slow x86 core); the rest only redraws what changed
+(the login's hint, a swipe), or nothing between two seconds.
+
+**Display and resolution** (`display =`, `resolution =`): only on LightDM's own X server, which is the
+greeter's alone. `auto` (or no key) takes the only output, or the leftmost one, at its highest resolution;
+the other outputs are turned off. LightDM may hand that X server on to the session, which then starts with it.
+A session's lock screen (`--session`) and Wayland use the outputs as they are.
+
 ## The login and the lock screen
 
 They follow the same rules (`greeter_ui::driver`, shared by the X11 window and the Wayland surfaces): the
@@ -182,10 +209,10 @@ sudo apt install ./retrobox-greeter_<version>_arm64.deb    # or _amd64.deb
 
 ## Requirements
 
-A font (`fonts-dejavu-core`, Noto or Liberation, or `font =` in `greeter.ini`), and an X server or a Wayland
+Noto Sans (`fonts-noto-core`; DejaVu or Liberation otherwise, or `font =` in `greeter.ini`), and an X server or a Wayland
 compositor with layer-shell (labwc). `wlopm`, optional, turns the screen off under Wayland when no backlight
 can be written.
 
 ## License
 
-GPL-3.0-only.
+GPL-3.0-only. The network icons are Remix Icon's (Apache-2.0) and Lucide's (ISC): `assets/icons/NOTICE`.

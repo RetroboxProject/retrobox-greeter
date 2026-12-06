@@ -5,10 +5,11 @@
 //! off and on as `step` says, draws `view`, and asks for the session when `step` says `done`.
 
 use crate::{
+    clock::{suspended_total, Clock},
     lock::{Effect, Input, LockUi},
     pads::Pads,
-    render::View,
-    status::{suspended_total, Status},
+    render::{Info, View},
+    status::Status,
     Config,
 };
 use std::time::{Duration, Instant};
@@ -33,7 +34,8 @@ pub struct Step {
 pub struct Driver {
     ui: LockUi,
     pads: Pads,
-    status: Status,
+    clock: Clock,
+    info: Info,
     last_status: Instant,
     /// The clocks' gap at the last look: a jump of it is a resume.
     slept: Duration,
@@ -47,18 +49,21 @@ impl Driver {
     /// `locked`: the lock screen (a padlock and "Locked", no hint) rather than the login screen.
     /// `w` x `h`: the screen, if known yet (`set_size` later otherwise).
     pub fn new(cfg: &Config, locked: bool, error: Option<String>, (w, h): (u32, u32), now: Instant) -> Self {
-        Self {
+        let mut driver = Self {
             ui: LockUi::new(cfg, w, h, now),
             // Grabbed at the login screen too: nothing else reads them yet.
             pads: Pads::new(true),
-            status: Status::read(&cfg.clock_format, &cfg.language()),
+            clock: Clock::new(&cfg.clock_format, &cfg.date_format, &cfg.locale()),
+            info: Info::default(),
             last_status: now,
             slept: suspended_total(),
             quiet_until: None,
             locked,
             error,
             start: now,
-        }
+        };
+        driver.refresh_status(now);
+        driver
     }
 
     pub fn set_size(&mut self, w: u32, h: u32) {
@@ -72,7 +77,7 @@ impl Driver {
 
     /// What came from the front end since the last step, with the gamepads, the clocks (a resume)
     /// and the timers (the screen off, the fade).
-    pub fn step(&mut self, cfg: &Config, inputs: impl IntoIterator<Item = Input>, now: Instant) -> Step {
+    pub fn step(&mut self, inputs: impl IntoIterator<Item = Input>, now: Instant) -> Step {
         let mut out = Step::default();
         let mut inputs: Vec<Input> = inputs.into_iter().collect();
         let polled = self.pads.poll();
@@ -103,28 +108,30 @@ impl Driver {
         // The status once a second, and at once when the screen comes back on (what it showed is
         // stale); not while it is off.
         if self.ui.awake() && (!was_awake || now.saturating_duration_since(self.last_status) >= Duration::from_secs(1)) {
-            self.refresh_status(cfg, now);
+            self.refresh_status(now);
         }
         out
     }
 
     /// The daemon did not let it in: back to the screen as it was, with the reason on it.
-    pub fn refused(&mut self, cfg: &Config, msg: String, now: Instant) {
+    pub fn refused(&mut self, msg: String, now: Instant) {
         self.error = Some(msg);
         self.quiet_until = Some(now + RETRY_PAUSE);
         self.ui.refused(now);
         // Whatever was pressed while the daemon was busy is not a new try.
         let _ = self.pads.poll();
-        self.refresh_status(cfg, now);
+        self.refresh_status(now);
     }
 
-    fn refresh_status(&mut self, cfg: &Config, now: Instant) {
-        self.status = Status::read(&cfg.clock_format, &cfg.language());
+    fn refresh_status(&mut self, now: Instant) {
+        let (time, date) = self.clock.now();
+        self.info = Info { time, date, status: Status::read() };
         self.last_status = now;
     }
 
-    pub fn status(&self) -> &Status {
-        &self.status
+    /// The clock, the network and the battery, as last read.
+    pub fn info(&self) -> &Info {
+        &self.info
     }
 
     /// Seconds since it started, for what pulses on screen.
@@ -164,12 +171,12 @@ mod tests {
         let c = cfg();
         let t0 = Instant::now();
         let mut d = Driver::new(&c, false, None, (1280, 720), t0);
-        assert!(!d.step(&c, [Input::Press(36)], at(t0, 100)).done, "one press is not enough");
-        assert!(!d.step(&c, [Input::Press(36)], at(t0, 300)).done);
-        assert!(d.step(&c, [Input::Press(36)], at(t0, 500)).done, "three of the same button");
+        assert!(!d.step([Input::Press(36)], at(t0, 100)).done, "one press is not enough");
+        assert!(!d.step([Input::Press(36)], at(t0, 300)).done);
+        assert!(d.step([Input::Press(36)], at(t0, 500)).done, "three of the same button");
         let mut d = Driver::new(&c, false, None, (1280, 720), t0);
-        d.step(&c, [Input::PointerDown(100, 500), Input::PointerMove(600, 500)], at(t0, 100));
-        assert!(d.step(&c, [Input::PointerUp], at(t0, 200)).done, "or a swipe, let go past the threshold");
+        d.step([Input::PointerDown(100, 500), Input::PointerMove(600, 500)], at(t0, 100));
+        assert!(d.step([Input::PointerUp], at(t0, 200)).done, "or a swipe, let go past the threshold");
         assert!(!d.view(at(t0, 200)).locked);
     }
 
@@ -178,15 +185,15 @@ mod tests {
         let c = cfg();
         let t0 = Instant::now();
         let mut d = Driver::new(&c, true, None, (1280, 720), t0);
-        d.refused(&c, "Session not found".into(), at(t0, 0));
+        d.refused("Session not found".into(), at(t0, 0));
         assert_eq!(d.view(at(t0, 0)).error, Some("Session not found"));
         for ms in [100, 200, 300] {
-            assert!(!d.step(&c, [Input::Press(36)], at(t0, ms)).done, "within the pause");
+            assert!(!d.step([Input::Press(36)], at(t0, ms)).done, "within the pause");
         }
         for ms in [800, 900] {
-            d.step(&c, [Input::Press(36)], at(t0, ms));
+            d.step([Input::Press(36)], at(t0, ms));
         }
-        assert!(d.step(&c, [Input::Press(36)], at(t0, 1000)).done, "after it, a new run counts");
+        assert!(d.step([Input::Press(36)], at(t0, 1000)).done, "after it, a new run counts");
     }
 
     #[test]
@@ -195,7 +202,7 @@ mod tests {
         let t0 = Instant::now();
         let mut d = Driver::new(&c, true, None, (0, 0), t0); // Wayland: not configured yet
         d.set_size(1280, 720); // 25 % of 1280 = 320 px
-        d.step(&c, [Input::PointerDown(0, 0), Input::PointerMove(200, 0)], at(t0, 100));
-        assert!(!d.step(&c, [Input::PointerUp], at(t0, 200)).done, "200 px is short of 320");
+        d.step([Input::PointerDown(0, 0), Input::PointerMove(200, 0)], at(t0, 100));
+        assert!(!d.step([Input::PointerUp], at(t0, 200)).done, "200 px is short of 320");
     }
 }
