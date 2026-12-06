@@ -110,6 +110,15 @@ impl Error {
     }
 }
 
+/// The session to start: the configured one, else the first Retrobox session that is installed
+/// (retrobox-labwc, then retrobox-openbox); `None` when there is none.
+pub fn pick_session(configured: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    if !configured.is_empty() {
+        return Some(configured.into());
+    }
+    greeter_ui::config::SESSIONS.iter().find(|s| exists(s)).map(|s| (*s).into())
+}
+
 /// Whether LightDM would find `name` among its sessions (`xsessions` / `wayland-sessions`).
 pub fn session_exists(name: &str) -> bool {
     !name.is_empty()
@@ -545,6 +554,15 @@ mod tests {
         let (mut d, mut srv) = pair();
         srv.write_all(&[0, 0, 0, 2, 0xff, 0xff, 0xff, 0xff]).unwrap(); // absurd length
         assert!(matches!(d.login("pi", ""), Err(Error::Protocol(_))));
+    }
+
+    #[test]
+    fn picks_the_session_labwc_then_openbox_then_none() {
+        let only = |name: &'static str| move |s: &str| s == name;
+        assert_eq!(pick_session("", |_| true).as_deref(), Some("retrobox-labwc"));
+        assert_eq!(pick_session("", only("retrobox-openbox")).as_deref(), Some("retrobox-openbox"));
+        assert_eq!(pick_session("", |_| false), None);
+        assert_eq!(pick_session("mine", |_| false).as_deref(), Some("mine"));
     }
 
     #[test]

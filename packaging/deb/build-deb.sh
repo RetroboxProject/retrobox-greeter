@@ -49,6 +49,8 @@ install -Dm755 data/session.d/70-retrobox-power-manager "$COMPONENT/session.d/70
 install -Dm644 data/releases.d/60-retrobox-greeter.list "$STAGE/usr/share/retrobox/releases.d/60-retrobox-greeter.list"
 install -Dm644 data/systemd/retrobox-power-manager-logind.conf "$STAGE/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf"
 install -Dm644 data/greeter.ini   "$STAGE/etc/retrobox/greeter.ini"
+# drop-ins of greeter.ini (name order, the last one wins), for choosing the account or the session by hand
+install -d "$STAGE/etc/retrobox/greeter.ini.d"
 install -Dm644 data/pam/retrobox-greeter "$STAGE/etc/pam.d/retrobox-greeter"
 install -Dm644 data/xgreeters/retrobox-greeter.desktop "$STAGE/usr/share/xgreeters/retrobox-greeter.desktop"
 install -Dm644 data/lightdm.conf.d/50-retrobox-greeter.conf \
@@ -75,15 +77,19 @@ Priority: optional
 Maintainer: Manu Romero <manu4.2012@gmail.com>
 Homepage: https://github.com/RetroboxProject/retrobox-greeter
 Installed-Size: $(du -sk "$STAGE" | cut -f1)
-Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, fonts-noto-core | fonts-dejavu-core | fonts-liberation
+Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, fonts-noto-core | fonts-dejavu-core | fonts-liberation, lightdm
 Recommends: systemd
-Suggests: lightdm, wlopm
+Suggests: wlopm
 Breaks: retrobox-session-openbox (<< 0.2~), retrobox-session-labwc (<< 0.2~)
 Description: Switch-style greeter, lock screen and power manager
  A plain screen with the time, battery and network status, confirmed with a
  gamepad, the keyboard or a swipe, with no password: the same button three
- times, as on the Switch. As a LightDM greeter it logs in; installing it
- does not switch LightDM over: see /usr/share/retrobox-greeter/examples.
+ times, as on the Switch. As a LightDM greeter it logs in, and it is the
+ lock screen of the sessions LightDM starts. Installing it does not switch
+ LightDM over: Retrobox's session packages (retrobox-session-labwc and
+ retrobox-session-openbox) do, with no autologin; by hand, see
+ /usr/share/retrobox-greeter/examples. It logs in retrobox-labwc, else
+ retrobox-openbox.
  .
  retrobox-power-manager runs in the session (X11 or Wayland, with or without
  LightDM): it turns the screen off after a while without input, and puts the

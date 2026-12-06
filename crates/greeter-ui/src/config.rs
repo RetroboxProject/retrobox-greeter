@@ -1,11 +1,15 @@
-//! `greeter.ini`: `/etc/retrobox/greeter.ini`, or the file given with `--config`.
+//! `greeter.ini`: `/etc/retrobox/greeter.ini`, or the file given with `--config`, then the
+//! `*.ini` files of the folder next to it with `.d` added (`/etc/retrobox/greeter.ini.d/`), in
+//! name order: the last one to set a key wins, so a package can say who logs in and with which
+//! session without touching the administrator's file.
 //! Flat `key = value` lines; `[sections]`, `#` and `;` comments are ignored.
 
 use std::{fs, path::Path};
 
 pub const SYSTEM_CONFIG: &str = "/etc/retrobox/greeter.ini";
-/// The session the Retrobox packages (retrobox-session-openbox) install.
-pub const DEFAULT_SESSION: &str = "retrobox-openbox";
+/// The sessions the Retrobox packages install, in the order the greeter tries them when `session`
+/// is not set: retrobox-labwc, else retrobox-openbox.
+pub const SESSIONS: [&str; 2] = ["retrobox-labwc", "retrobox-openbox"];
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -34,8 +38,7 @@ pub struct Config {
     pub hint: String,
     /// LightDM: account to log in; empty = the daemon's `select-user`/`autologin-user` hint, else the first human account.
     pub user: String,
-    /// LightDM: session to start. Defaults to `retrobox-openbox`; set it empty to use the daemon's
-    /// default (`user-session`).
+    /// LightDM: session to start. Empty (the default) = the first of `SESSIONS` that is installed.
     pub session: String,
     /// Power manager: put the lock screen up when the system suspends (it is on screen at once and
     /// covers the seconds the suspend takes, and it is what the resume shows).
@@ -86,7 +89,7 @@ impl Default for Config {
             lang: String::new(),
             hint: String::new(),
             user: String::new(),
-            session: DEFAULT_SESSION.into(),
+            session: String::new(),
             lock_on_suspend: true,
             lock_with: LockWith::Auto,
             lock_mutes: true,
@@ -105,12 +108,28 @@ impl Default for Config {
 }
 
 impl Config {
-    /// System file if it exists; unknown keys and bad values are skipped.
+    /// System file if it exists, then its drop-ins (`<file>.d/*.ini`, in name order); unknown keys
+    /// and bad values are skipped.
     pub fn load(path: Option<&Path>) -> Self {
         let mut c = Self::default();
         let path = path.unwrap_or_else(|| Path::new(SYSTEM_CONFIG));
         if let Ok(text) = fs::read_to_string(path) {
             c.apply(&text);
+        }
+        let mut dir = path.as_os_str().to_owned();
+        dir.push(".d");
+        let mut dropins: Vec<_> = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "ini"))
+            .collect();
+        dropins.sort();
+        for dropin in dropins {
+            if let Ok(text) = fs::read_to_string(&dropin) {
+                c.apply(&text);
+            }
         }
         c
     }
@@ -309,18 +328,39 @@ mod tests {
     }
 
     #[test]
-    fn session_defaults_to_retrobox_openbox_and_can_be_emptied() {
+    fn session_is_automatic_unless_set() {
         let mut c = Config::default();
-        assert_eq!(c.session, "retrobox-openbox");
+        assert_eq!(c.session, "");
         assert!(c.lock_on_suspend);
         assert_eq!(c.lock_with, LockWith::Auto);
         c.apply("lock_with = LightDM");
         assert_eq!(c.lock_with, LockWith::Greeter);
         c.apply("lock_with = session\nlock_with = nonsense");
         assert_eq!(c.lock_with, LockWith::Session);
-        c.apply("session =\nlock_on_suspend = no");
-        assert_eq!(c.session, "");
+        c.apply("session = retrobox-openbox\nlock_on_suspend = no");
+        assert_eq!(c.session, "retrobox-openbox");
         assert!(!c.lock_on_suspend);
+    }
+
+    #[test]
+    fn drop_ins_come_after_the_file_in_name_order() {
+        let dir = std::env::temp_dir().join(format!("retrobox-greeter-config-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("greeter.ini.d")).unwrap();
+        fs::write(dir.join("greeter.ini"), "user = pi\nsession = retrobox-openbox\nshow_date = no\n").unwrap();
+        fs::write(dir.join("greeter.ini.d/60-session.ini"), "user = neon\nsession = retrobox-labwc\n").unwrap();
+        fs::write(dir.join("greeter.ini.d/70-machine.ini"), "user = ana\n").unwrap();
+        fs::write(dir.join("greeter.ini.d/50-ignored.conf"), "user = nobody\n").unwrap();
+        let c = Config::load(Some(&dir.join("greeter.ini")));
+        assert_eq!((c.user.as_str(), c.session.as_str(), c.show_date), ("ana", "retrobox-labwc", false));
+        // no file and no folder: the defaults
+        let c = Config::load(Some(&dir.join("missing.ini")));
+        assert_eq!((c.user.as_str(), c.session.as_str()), ("", ""));
+        // a folder without its file still counts
+        fs::create_dir_all(dir.join("only.ini.d")).unwrap();
+        fs::write(dir.join("only.ini.d/60-session.ini"), "session = retrobox-labwc\n").unwrap();
+        assert_eq!(Config::load(Some(&dir.join("only.ini"))).session, "retrobox-labwc");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -58,15 +58,20 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
 `authenticate <user>` and `start_session <session>`. Started by LightDM it runs fullscreen; outside it,
 `--demo` is unchanged.
 
-- **Who:** `user =` in `greeter.ini`, else the daemon's `select-user` / `autologin-user` hint, else the
-  lowest-uid normal account. `session =` picks the session, empty = LightDM's `user-session`.
+- **Who:** the account LightDM names (`select-user` / `autologin-user`), else the lowest-uid normal account.
+  **Session:** `retrobox-labwc` if it is installed, else `retrobox-openbox`; with neither, the greeter says so on
+  screen and logs nobody in. Neither is written by the packages: to choose by hand (several accounts, another
+  session), set `user =` and/or `session =` in `/etc/retrobox/greeter.ini`, or in a drop-in of
+  `/etc/retrobox/greeter.ini.d/*.ini` (read after it, in name order, the last one wins).
 - **No password:** the package installs `/etc/pam.d/retrobox-greeter` (`pam_permit`, but only for uid >= 1000
   with a real shell, since the greeter runs as `lightdm` and names the account itself). If PAM still asks for
   a password the greeter cancels and exits with `PAM asked for a password`.
-- **Switching on:** installing does not change LightDM. Copy
-  `/usr/share/retrobox-greeter/examples/50-retrobox-greeter.conf` to `/etc/lightdm/lightdm.conf.d/`
-  (`greeter-session=retrobox-greeter`, `pam-service=retrobox-greeter`), and delete it to go back. Try it first with
-  `lightdm --test-mode --debug`.
+- **Switching on:** installing the greeter alone does not change LightDM. Retrobox's session packages
+  (retrobox-system-settings' `retrobox-session-labwc` and `retrobox-session-openbox`, which depend on this
+  package) write `/etc/lightdm/lightdm.conf.d/60-retrobox-session.conf`: this greeter, its PAM service and **no
+  autologin** (the greeter is the login, and the lock screen). On any other machine, copy
+  `/usr/share/retrobox-greeter/examples/50-retrobox-greeter.conf` to `/etc/lightdm/lightdm.conf.d/`, and delete
+  it to go back. Try it first with `lightdm --test-mode --debug`.
 - The greeter is not resettable, so on a lock LightDM starts a fresh one.
 
 ## The power manager (`retrobox-power-manager`)

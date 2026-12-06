@@ -168,12 +168,17 @@ fn main() -> ExitCode {
             eprintln!("retrobox-greeter: no user to log in: set `user =` in greeter.ini");
             return Confirm::Retry(msg.into());
         };
-        eprintln!("lightdm: {} {user}", if locked { "unlocking" } else { "logging in" });
-        match d.login(&user, &cfg.session) {
+        let Some(session) = lightdm::pick_session(&cfg.session, lightdm::session_exists) else {
+            let msg = if lang == "es" { "No hay sesión de Retrobox: instala retrobox-session-labwc o retrobox-session-openbox" } else { "No Retrobox session: install retrobox-session-labwc or retrobox-session-openbox" };
+            eprintln!("retrobox-greeter: no session to start (neither retrobox-labwc nor retrobox-openbox is installed)");
+            return Confirm::Retry(msg.into());
+        };
+        eprintln!("lightdm: {} {user}, session {session}", if locked { "unlocking" } else { "logging in" });
+        match d.login(&user, &session) {
             Ok(()) => Confirm::Done,
             Err(e) if e.is_recoverable() => {
                 eprintln!("retrobox-greeter: lightdm: {e}");
-                Confirm::Retry(e.on_screen(&lang, &cfg.session, lightdm::session_exists(&cfg.session)))
+                Confirm::Retry(e.on_screen(&lang, &session, lightdm::session_exists(&session)))
             }
             Err(e) => Confirm::Abort(format!("lightdm: {e}")),
         }
