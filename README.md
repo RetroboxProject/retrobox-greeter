@@ -203,10 +203,18 @@ with the package.
 The `build` workflow builds `amd64` and `arm64` natively in a Debian 12 container, installs each
 package in Debian 12, Debian 13 and Ubuntu 24.04 containers and renders a frame there, then publishes:
 
-- **Push to `main`:** a pre-release `prerelease-<UTC timestamp>` with version `<last v* tag>+git<timestamp>`
-  (`0.0.0` if there is no tag yet). Only the newest 10 are kept (`KEEP_PRERELEASES`).
-- **Tag `vX.Y.Z`:** a release with version `X.Y.Z`.
-- **Pull requests:** build and smoke test only.
+- **Push to `main`:** the continuous pre-release, always the tag `continuous` (deleted and made again
+  on each push, so there is one and `/releases/latest` never offers it), with version
+  `<last release>.<UTC timestamp>` (`0.0.0` if there is no release yet). It is above the last release
+  and below the next one, so it installs over the release and over the previous build;
+  `retrobox-update --allow-prereleases` takes it.
+- **Run by hand with a version** (Actions → build → Run workflow, e.g. `v0.2.2`; optionally marked as
+  pre-release): a release of that tag with version `0.2.2`, which is made on the commit the run was
+  started from.
+- **Pull requests, and a run by hand with no version:** build and smoke test only.
+
+Every release carries a `SHA256SUMS` over its files. The publishing scripts are in `.github/scripts`,
+the same ones as in retrobox-core and retrobox-overlay (keep the copies equal).
 
 ```
 sudo apt install ./retrobox-greeter_<version>_arm64.deb    # or _amd64.deb

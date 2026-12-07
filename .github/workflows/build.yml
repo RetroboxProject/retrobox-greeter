@@ -1,65 +1,77 @@
 name: build
 
-# push to main  -> pre-release  prerelease-<UTC timestamp>, version <last v* tag>+git<timestamp>
-# tag v*        -> release      <tag>, version <tag without the v>
-# pull requests -> build and smoke-test only
+# Builds and tests retrobox-greeter (.deb and component tarball, amd64 and arm64).
+#
+# * a push to main publishes the continuous pre-release (tag "continuous", made
+#   again on each push): version <last release>.<UTC time>, which installs over
+#   the last release and over the previous build (.github/scripts);
+# * this workflow run by hand with a version (e.g. v0.2.2) publishes a release
+#   of that tag (plus SHA256SUMS);
+# * run by hand with no version, and in pull requests, it only builds and tests.
+#
+# The scripts in .github/scripts are the same in retrobox-core and
+# retrobox-overlay: keep the copies equal.
 on:
   push:
     branches: [main]
-    tags: ['v*']
     paths-ignore: ['**.md', 'LICENSE', '.gitignore']
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Tag to publish (e.g. v0.2.2). Empty = build only.'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark the release as pre-release'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
-
-env:
-  # Pre-releases kept on the Releases page; older ones are deleted together with their tag.
-  KEEP_PRERELEASES: 10
 
 jobs:
   meta:
     runs-on: ubuntu-latest
     outputs:
-      kind: ${{ steps.v.outputs.kind }}
-      version: ${{ steps.v.outputs.version }}
-      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out (full history and tags, for version detection)
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: v
+
+      # The version of the packages: the tag asked for by hand, else the
+      # continuous one (also in pull requests, where it only names the build).
+      - name: Choose the version
+        id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
         run: |
-          set -euo pipefail
-          ts="$(date -u +%Y%m%d%H%M%S)"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            kind=release
-            tag="$GITHUB_REF_NAME"
-            version="${tag#v}"
-          else
-            # Last v* tag reachable from here (never a prerelease-* one); 0.0.0 if there is none yet.
-            last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
-            base="${last#v}"
-            version="${base:-0.0.0}+git${ts}"
-            if [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" != pull_request ]]; then
-              kind=prerelease
-              tag="prerelease-${ts}"
-            else
-              kind=none
-              tag=""
+          if [[ -n "${REQUESTED}" ]]; then
+            if [[ ! "${REQUESTED}" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "Invalid version: ${REQUESTED}" >&2
+              exit 1
             fi
+            version="${REQUESTED#v}"
+          else
+            version="$(.github/scripts/continuous-version.sh)"
           fi
-          {
-            echo "kind=$kind"
-            echo "version=$version"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
-          echo "kind=$kind version=$version tag=$tag"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "Version: ${version}"
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests of the release scripts
+        run: .github/scripts/ci-scripts-test.sh
 
   # The lock screen in a real X window, and retrobox-power-manager against a fake logind with the real
   # lock screen: needs Xvfb, xdotool and private D-Bus buses, and it is timing based, so it is its own job.
@@ -141,42 +153,43 @@ jobs:
           test -x /usr/share/retrobox/components/greeter/session.d/70-retrobox-power-manager
           test -f /usr/share/retrobox/components/greeter/component.ini
 
-  release:
-    needs: [meta, smoke, integration]
-    if: needs.meta.outputs.kind != 'none'
+  publish:
+    # the continuous pre-release of a push, or the release asked for by hand
+    if: github.event_name == 'push' || inputs.version != ''
+    needs: [meta, scripts, integration, build, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      KIND: ${{ needs.meta.outputs.kind }}
-      TAG: ${{ needs.meta.outputs.tag }}
-      VERSION: ${{ needs.meta.outputs.version }}
+    concurrency:
+      group: publish-${{ github.repository }}
+      cancel-in-progress: false
     steps:
+      - name: Check out (for the publishing scripts only)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v4
         with:
           pattern: deb-*
           merge-multiple: true
           path: dist
-      - name: Checksums
-        run: cd dist && sha256sum ./*.deb ./*.tar.gz > SHA256SUMS
-      - name: Publish
-        run: |
-          set -euo pipefail
-          if [[ "$KIND" == release ]]; then
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" dist/* --clobber      # re-run of the same tag
-            else
-              gh release create "$TAG" dist/* --verify-tag \
-                --title "retrobox-greeter $VERSION" --generate-notes
-            fi
-          else
-            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "Pre-release ${TAG#prerelease-} ($VERSION)" \
-              --notes "Automatic build of ${GITHUB_SHA::7} from main. Not for production."
-            # Keep only the newest KEEP_PRERELEASES; the timestamp in the tag sorts as text.
-            gh release list --limit 100 --json tagName,isPrerelease \
-              --jq '[.[] | select(.isPrerelease and (.tagName | startswith("prerelease-"))) | .tagName] | sort | reverse | .['"$KEEP_PRERELEASES"':][]' \
-              | while read -r old; do gh release delete "$old" --cleanup-tag --yes; done
-          fi
+
+      # Both modes regenerate SHA256SUMS (bare names), which retrobox-update verifies.
+      - name: Publish the continuous pre-release
+        if: inputs.version == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: .github/scripts/publish-release.sh continuous dist "${VERSION}"
+
+      - name: Publish the GitHub Release
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease && '--prerelease' || '' }}
+        # PRERELEASE is intentionally unquoted: empty means no argument.
+        # shellcheck disable=SC2086
+        run: .github/scripts/publish-release.sh tag "${TAG}" dist ${PRERELEASE}
