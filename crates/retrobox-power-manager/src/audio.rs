@@ -161,7 +161,7 @@ impl Muter {
                 let Some(text) = pactl(&["list", "sink-inputs"]) else { return };
                 let before = self.streams.len();
                 for s in parse_streams(&text) {
-                    if !s.muted && s.binary != LOCK_SCREEN && pactl(&["set-sink-input-mute", &s.index.to_string(), "1"]).is_some() {
+                    if !s.muted && s.binary != LOCK_SCREEN && !self.streams.contains(&s.index) && pactl(&["set-sink-input-mute", &s.index.to_string(), "1"]).is_some() {
                         self.streams.push(s.index);
                     }
                 }
