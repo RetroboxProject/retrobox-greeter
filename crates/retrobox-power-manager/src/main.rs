@@ -7,7 +7,10 @@
 //!   screen: it covers the second or two the kernel takes to suspend, and it is what the resume
 //!   shows (`lock_on_suspend`). It holds a logind delay inhibitor for that. The lock screen
 //!   (`lock_with`) is LightDM's greeter on its own VT in a session LightDM started, else
-//!   `retrobox-greeter --session` drawn in the session itself.
+//!   `retrobox-greeter --session` drawn in the session itself. The lock screen takes its time, so
+//!   the moment the suspend is announced the screen goes off, the sound goes off and the gamepads
+//!   are held; the resume puts them back (the lock screen, which asks logind too, lights nothing
+//!   and counts no press meanwhile).
 //! - **After `screen_off` minutes without input** it turns the screen off (the backlight, X's
 //!   DPMS or `wlopm`); the first input turns it on.
 //! - **After `idle_lock` seconds without input** it locks.
@@ -30,7 +33,7 @@ mod screen;
 mod screensaver;
 mod sources;
 
-use greeter_ui::{activity::Activity, config::LockWith, session_lock, Config};
+use greeter_ui::{activity::Activity, config::LockWith, pads::Pads, session_lock, Config};
 use idle::{idle_inhibited, IdleWatch, Inhibitor, Sample, Screen, ScreenOffWatch};
 use audio::Muter;
 use logic::{Backend, Locker};
@@ -42,8 +45,11 @@ use std::{
     os::unix::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
-    sync::{mpsc, Arc, Mutex, MutexGuard},
-    thread,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex, MutexGuard,
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use zbus::{
@@ -166,6 +172,46 @@ impl Logind {
     }
 }
 
+/// The gamepads held (EVIOCGRAB) from the start of a suspend to the resume, so that what is pressed
+/// while the console goes dark does nothing in the session behind: the lock screen takes them
+/// itself once it is up, and takes them from here when this lets go. Dropping it lets go. It lets
+/// go by itself after `MAX_BLOCK` of time awake too: a resume that is never told of must not leave
+/// the console deaf.
+struct InputBlock {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+const MAX_BLOCK: Duration = Duration::from_secs(30);
+
+impl InputBlock {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = thread::Builder::new()
+            .name("input-block".into())
+            .spawn(move || {
+                let mut pads = Pads::new(true);
+                let start = Instant::now();
+                while !flag.load(Ordering::SeqCst) && start.elapsed() < MAX_BLOCK {
+                    let _ = pads.poll(); // finds them, takes them, and reads what comes (nobody is told)
+                    thread::sleep(Duration::from_millis(50));
+                }
+            })
+            .ok();
+        Self { stop, thread }
+    }
+}
+
+impl Drop for InputBlock {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// Puts the lock screen up: `retrobox-greeter --session`, or LightDM's greeter.
 struct Spawner {
     logind: Option<Logind>,
@@ -174,11 +220,15 @@ struct Spawner {
     config: Option<PathBuf>,
     /// The session's sound, off as the lock screen comes up (the daemon's; not `--now`'s).
     muter: Option<Arc<Mutex<Muter>>>,
+    /// The screen, turned off at once when a suspend is announced (the daemon's; not `--now`'s).
+    blank: Option<Blanker>,
+    /// The pads held while the console goes to sleep.
+    block: Option<InputBlock>,
 }
 
 impl Spawner {
     fn new(logind: Option<Logind>, mode: Mode, config: Option<PathBuf>) -> Self {
-        Self { logind, mode, greeter: greeter_path(), config, muter: None }
+        Self { logind, mode, greeter: greeter_path(), config, muter: None, blank: None, block: None }
     }
 
     /// LightDM's `Lock`, then wait until our session stops being the active one: the greeter is up.
@@ -222,6 +272,28 @@ impl Backend for Spawner {
 
     fn locked(&mut self) -> bool {
         is_locked(&self.mode, self.logind.as_ref())
+    }
+
+    fn going_to_sleep(&mut self) {
+        // The lock screen takes its time (seconds with LightDM's greeter): meanwhile the screen is
+        // dark, the sound is off and the pads do nothing, as soon as the suspend is announced.
+        // The quickest first: the screen is a write to sysfs.
+        if let Some(b) = self.blank.as_mut() {
+            b.off();
+        }
+        if self.block.is_none() && self.muter.is_some() {
+            self.block = Some(InputBlock::start());
+        }
+        if let Some(m) = &self.muter {
+            m.lock().unwrap_or_else(|e| e.into_inner()).mute();
+        }
+    }
+
+    fn awake(&mut self) {
+        self.block = None;
+        if let Some(b) = self.blank.as_mut() {
+            b.on();
+        }
     }
 
     fn lock(&mut self, wait: Duration) -> Result<bool, String> {
@@ -335,6 +407,7 @@ fn run(cfg: &Config, config: Option<&Path>) -> ExitCode {
     let muter = Arc::new(Mutex::new(Muter::new(how, cfg.lock_mutes)));
     let mut spawner = Spawner::new(logind.clone(), mode.clone(), config.map(Path::to_path_buf));
     spawner.muter = Some(muter.clone());
+    spawner.blank = Some(Blanker::new());
     let mut l = Locker::new(spawner, sleep.is_some(), patience);
     l.start();
     let locker = Arc::new(Mutex::new(l));

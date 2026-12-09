@@ -18,6 +18,12 @@ use std::time::{Duration, Instant};
 /// while the daemon answered is not a new try.
 const RETRY_PAUSE: Duration = Duration::from_millis(700);
 
+/// A suspend that logind says is under way, with no resume after this long (of CLOCK_MONOTONIC,
+/// which stops while the machine sleeps, so only time awake counts), is taken for lost: the screen
+/// is lit and the inputs count again. The longest a lost `PrepareForSleep(false)` can keep the
+/// console dark and deaf.
+const SLEEP_PATIENCE: Duration = Duration::from_secs(30);
+
 /// What a front end has to do after a `step`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Step {
@@ -40,6 +46,10 @@ pub struct Driver {
     /// The clocks' gap at the last look: a jump of it is a resume.
     slept: Duration,
     quiet_until: Option<Instant>,
+    /// Since when a suspend is under way (see `set_sleeping`).
+    sleeping_since: Option<Instant>,
+    /// The patience ran out: this suspend is not waited for any more.
+    gave_up: bool,
     locked: bool,
     error: Option<String>,
     start: Instant,
@@ -58,6 +68,8 @@ impl Driver {
             last_status: now,
             slept: suspended_total(),
             quiet_until: None,
+            sleeping_since: None,
+            gave_up: false,
             locked,
             error,
             start: now,
@@ -75,12 +87,64 @@ impl Driver {
         self.ui.awake()
     }
 
+    /// A suspend is under way (logind's `PreparingForSleep`), as far as the front end last heard:
+    /// the console is going dark (nx-debian's power button and retrobox-power-manager turn the
+    /// screen off and the sound off at once, so that the seconds this lock screen takes to come up
+    /// are not seen), and until it is asleep and awake again nothing pressed counts: a press on a
+    /// dark screen is not a try to unlock, nor a way to light it. Call it every loop, whatever the
+    /// answer is. Returns true when the front end has to light the screen: the suspend is over
+    /// (the resume, or one that never came) or has been waited for long enough.
+    pub fn set_sleeping(&mut self, sleeping: bool, now: Instant) -> bool {
+        match (sleeping, self.sleeping_since) {
+            (true, None) if !self.gave_up => {
+                self.sleeping_since = Some(now);
+                if !self.ui.fade.running() {
+                    self.ui.drop_input(now);
+                }
+                false
+            }
+            (true, Some(since)) if now.saturating_duration_since(since) >= SLEEP_PATIENCE => {
+                self.sleeping_since = None;
+                self.gave_up = true;
+                self.back(now)
+            }
+            (false, Some(_)) => {
+                self.sleeping_since = None;
+                self.back(now)
+            }
+            (false, None) => {
+                self.gave_up = false;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Is it going to sleep (see `set_sleeping`)? The screen is not to be lit for anything, and
+    /// the front end draws as usual: the first frame has to be there when the console wakes up.
+    pub fn sleeping(&self) -> bool {
+        self.sleeping_since.is_some()
+    }
+
+    /// The console is up again, or the suspend is given up on: a fresh run of presses, and what
+    /// the pads said meanwhile is not part of it.
+    fn back(&mut self, now: Instant) -> bool {
+        self.ui.resumed(now);
+        let _ = self.pads.poll();
+        true
+    }
+
     /// What came from the front end since the last step, with the gamepads, the clocks (a resume)
     /// and the timers (the screen off, the fade).
     pub fn step(&mut self, inputs: impl IntoIterator<Item = Input>, now: Instant) -> Step {
         let mut out = Step::default();
         let mut inputs: Vec<Input> = inputs.into_iter().collect();
         let polled = self.pads.poll();
+        if self.sleeping() {
+            // Going to sleep: the pads were read (their events are not left to pile up) and that is
+            // all. The clocks are left alone, so that the resume is seen as one once it comes.
+            return out;
+        }
         out.pads_used = polled.active || !polled.presses.is_empty();
         // The pad's button codes are offset so they cannot be taken for a keyboard's.
         inputs.extend(polled.presses.iter().map(|&c| Input::Press(0x1_0000 + u32::from(c))));
@@ -194,6 +258,55 @@ mod tests {
             d.step([Input::Press(36)], at(t0, ms));
         }
         assert!(d.step([Input::Press(36)], at(t0, 1000)).done, "after it, a new run counts");
+    }
+
+    #[test]
+    fn nothing_pressed_while_the_console_goes_to_sleep_counts() {
+        let c = cfg();
+        let t0 = Instant::now();
+        let mut d = Driver::new(&c, true, None, (1280, 720), t0);
+        d.step([Input::Press(36)], at(t0, 50));
+        assert!(!d.set_sleeping(true, at(t0, 100)), "nothing to light yet");
+        assert!(d.sleeping());
+        for ms in [200, 300, 400, 500] {
+            let s = d.step([Input::Press(36)], at(t0, ms));
+            assert!(!s.done && !s.wake && !s.blank, "dark and deaf");
+        }
+        // the resume: the screen has to be lit, and a fresh run of presses is needed
+        assert!(d.set_sleeping(false, at(t0, 5_000)));
+        assert!(!d.sleeping());
+        for ms in [5_100, 5_200] {
+            assert!(!d.step([Input::Press(36)], at(t0, ms)).done, "the four before it did not count");
+        }
+        assert!(d.step([Input::Press(36)], at(t0, 5_300)).done, "three after it unlock");
+    }
+
+    #[test]
+    fn a_half_run_of_presses_before_the_suspend_is_forgotten() {
+        let c = cfg();
+        let t0 = Instant::now();
+        let mut d = Driver::new(&c, true, None, (1280, 720), t0);
+        d.step([Input::Press(36), Input::Press(36)], at(t0, 100));
+        d.set_sleeping(true, at(t0, 150));
+        assert!(d.set_sleeping(false, at(t0, 200)));
+        assert!(!d.step([Input::Press(36)], at(t0, 1_000)).done, "the two before the suspend do not count");
+    }
+
+    #[test]
+    fn a_suspend_that_never_comes_is_given_up_on() {
+        let c = cfg();
+        let t0 = Instant::now();
+        let mut d = Driver::new(&c, true, None, (1280, 720), t0);
+        assert!(!d.set_sleeping(true, at(t0, 0)));
+        assert!(!d.set_sleeping(true, at(t0, 29_000)), "still waiting");
+        assert!(d.sleeping());
+        assert!(d.set_sleeping(true, at(t0, 30_000)), "light the screen: it is not coming");
+        assert!(!d.sleeping());
+        assert!(!d.set_sleeping(true, at(t0, 31_000)), "and it is not waited for again");
+        assert!(!d.sleeping());
+        assert!(!d.set_sleeping(false, at(t0, 40_000)), "logind finally says it is over: nothing new to do");
+        assert!(!d.set_sleeping(true, at(t0, 50_000)), "a later suspend is waited for again");
+        assert!(d.sleeping());
     }
 
     #[test]

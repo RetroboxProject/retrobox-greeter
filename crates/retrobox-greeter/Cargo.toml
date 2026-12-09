@@ -12,3 +12,4 @@ tiny-skia = "0.12"
 smithay-client-toolkit = { version = "0.21", default-features = false }
 wayland-client = "0.31"
 nix = "0.23"
+zbus = "5"

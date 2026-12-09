@@ -11,6 +11,9 @@
 //!   3. We release the inhibitor. The lock screen covers the second or two the kernel still takes
 //!      to suspend, and it is what the resume shows.
 //!   4. On `PrepareForSleep(false)` we take a new inhibitor for the next time.
+//!
+//! Before 2 (the lock screen is the slow part) the backend is told the suspend is coming, to turn
+//! the screen and the sound off and hold the pads at once; after 4 it is told to put them back.
 
 use std::time::Duration;
 
@@ -23,6 +26,12 @@ pub trait Backend {
     /// Starts the lock screen and waits for it to be on screen, at most `wait`. `Ok(false)`: it
     /// was started but did not say it was up in time.
     fn lock(&mut self, wait: Duration) -> Result<bool, String>;
+    /// A suspend was announced, and the lock screen is not up yet: what has to happen at once, so
+    /// that the seconds it takes are not seen or heard (the screen off, the sound off, the pads
+    /// held). Must be quick: the suspend is waiting for the lock screen behind it.
+    fn going_to_sleep(&mut self) {}
+    /// The system is awake again, or the suspend never came: put back what `going_to_sleep` did.
+    fn awake(&mut self) {}
 }
 
 pub struct Locker<B: Backend> {
@@ -56,10 +65,15 @@ impl<B: Backend> Locker<B> {
     /// `PrepareForSleep(going_to_sleep)`.
     pub fn prepare_for_sleep(&mut self, going_to_sleep: bool) {
         if !going_to_sleep {
+            if self.on_suspend {
+                self.backend.awake();
+            }
             self.arm();
             return;
         }
         if self.on_suspend {
+            // First of all, before the lock screen (which takes its time): dark, silent and deaf.
+            self.backend.going_to_sleep();
             match self.lock_now() {
                 Ok(true) => eprintln!("retrobox-power-manager: suspending: the lock screen is up"),
                 Ok(false) => {}
@@ -126,6 +140,12 @@ mod tests {
         fn locked(&mut self) -> bool {
             self.0.borrow().locked
         }
+        fn going_to_sleep(&mut self) {
+            self.0.borrow_mut().events.push("going");
+        }
+        fn awake(&mut self) {
+            self.0.borrow_mut().events.push("awake");
+        }
         fn lock(&mut self, _: Duration) -> Result<bool, String> {
             let mut l = self.0.borrow_mut();
             l.events.push("lock");
@@ -147,10 +167,12 @@ mod tests {
         let mut l = locker(&log, true);
         l.start();
         l.prepare_for_sleep(true);
-        assert_eq!(log.borrow().events, ["inhibit", "lock", "release"]);
+        assert_eq!(log.borrow().events, ["inhibit", "going", "lock", "release"], "dark and silent before the lock screen");
         assert_eq!(log.borrow().live_inhibitors, 0);
         l.prepare_for_sleep(false);
         assert!(l.holds_inhibitor());
+        assert_eq!(log.borrow().events.last(), Some(&"inhibit"));
+        assert!(log.borrow().events.contains(&"awake"), "and back at the resume");
     }
 
     #[test]
@@ -159,7 +181,7 @@ mod tests {
         let mut l = locker(&log, true);
         l.start();
         l.prepare_for_sleep(true);
-        assert_eq!(log.borrow().events, ["inhibit", "release"]);
+        assert_eq!(log.borrow().events, ["inhibit", "going", "release"], "already locked: still dark and silent at once");
     }
 
     #[test]

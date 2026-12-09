@@ -8,6 +8,23 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
+/// The keys that put a machine to sleep or turn it off, as evdev numbers (linux/input-event-codes.h):
+/// KEY_POWER, KEY_SLEEP (the Switch's power button sends this one), KEY_WAKEUP and KEY_SUSPEND.
+/// They are the console's own button, not a press of the lock screen's: a tap on it suspends (or
+/// wakes) the console through logind or nx-debian's power-button, and counting it as one of the
+/// presses made tap, resume, tap unlock the session.
+const POWER_KEYS: [u32; 4] = [116, 142, 143, 205];
+
+/// Is this evdev key code one of the console's power keys?
+pub fn is_power_key(evdev_code: u32) -> bool {
+    POWER_KEYS.contains(&evdev_code)
+}
+
+/// The same for an X11 keycode (evdev + 8, which is what every Xorg setup reports).
+pub fn is_power_keycode(x11_code: u8) -> bool {
+    x11_code >= 8 && is_power_key(u32::from(x11_code) - 8)
+}
+
 /// What the greeter was told by the keyboard, the pads or the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
@@ -181,6 +198,14 @@ impl LockUi {
         self.wake(now)
     }
 
+    /// A half run of presses or a drag in progress is dropped (a suspend is starting: whatever was
+    /// pressed before it is not part of what is pressed after the resume).
+    pub fn drop_input(&mut self, now: Instant) {
+        self.counter.reset();
+        self.swipe.cancel();
+        self.last_input = now;
+    }
+
     /// The daemon did not let it in: back to the lock screen as it was.
     pub fn refused(&mut self, now: Instant) {
         self.fade.cancel();
@@ -332,6 +357,29 @@ mod tests {
         assert!(!ui.fade.running());
         assert_eq!(ui.progress(at(t0, 500)), (0, 3));
         assert_eq!(ui.input(Input::Press(1), at(t0, 600)), None, "starts from one again");
+    }
+
+    #[test]
+    fn the_consoles_power_keys_are_not_presses() {
+        // KEY_SLEEP is what the Switch's button sends; X11 keycodes are evdev + 8
+        assert!(is_power_key(142) && is_power_key(116) && is_power_key(143) && is_power_key(205));
+        assert!(is_power_keycode(150) && is_power_keycode(124));
+        assert!(!is_power_key(28), "Enter");
+        assert!(!is_power_keycode(36), "Enter, in X's numbering");
+        assert!(!is_power_keycode(3), "below the evdev offset: no underflow");
+    }
+
+    #[test]
+    fn dropping_the_input_forgets_a_half_run_of_presses() {
+        let t0 = Instant::now();
+        let mut ui = LockUi::new(&cfg(), 1280, 720, t0);
+        ui.input(Input::Press(5), at(t0, 100));
+        ui.input(Input::Press(5), at(t0, 200));
+        ui.drop_input(at(t0, 300));
+        assert_eq!(ui.progress(at(t0, 300)), (0, 3));
+        assert_eq!(ui.input(Input::Press(5), at(t0, 400)), None, "starts again from one");
+        assert_eq!(ui.input(Input::Press(5), at(t0, 500)), None);
+        assert_eq!(ui.input(Input::Press(5), at(t0, 600)), Some(Effect::Unlock));
     }
 
     #[test]

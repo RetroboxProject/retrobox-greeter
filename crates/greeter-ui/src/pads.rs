@@ -21,6 +21,9 @@ use std::{
 };
 
 const RESCAN: Duration = Duration::from_secs(2);
+/// How often a pad that someone else holds (retrobox-power-manager grabs them while a suspend is
+/// under way) is tried again.
+const GRAB_RETRY: Duration = Duration::from_millis(200);
 /// `BTN_*` codes start here; below are keyboard keys.
 const BTN_MISC: u16 = 0x100;
 
@@ -38,6 +41,8 @@ struct Pad {
     dev: Device,
     /// (min, max) of the axes that count as activity.
     axes: HashMap<u16, (i32, i32)>,
+    /// Taken exclusively (only asked for with `grab`).
+    grabbed: bool,
 }
 
 pub struct Pads {
@@ -46,6 +51,7 @@ pub struct Pads {
     /// Nodes already examined (gamepad or not), so they are not reopened every scan.
     seen: HashSet<PathBuf>,
     last_scan: Option<Instant>,
+    last_grab: Option<Instant>,
     /// Event nodes there were, and how many of them could be opened.
     nodes: usize,
     readable: usize,
@@ -87,7 +93,7 @@ fn input_dir() -> PathBuf {
 
 impl Pads {
     pub fn new(grab: bool) -> Self {
-        Self { grab, pads: Vec::new(), seen: HashSet::new(), last_scan: None, nodes: 0, readable: 0 }
+        Self { grab, pads: Vec::new(), seen: HashSet::new(), last_scan: None, last_grab: None, nodes: 0, readable: 0 }
     }
 
     /// False when there are input nodes and none can be opened (the user is not in `input`):
@@ -105,6 +111,19 @@ impl Pads {
         if self.last_scan.map_or(true, |t| t.elapsed() >= RESCAN) {
             self.scan();
             self.last_scan = Some(Instant::now());
+        }
+
+        // A pad someone else held when it was found (retrobox-power-manager does, from the start of
+        // a suspend to the resume) is taken as soon as it is let go: until then what is pressed on
+        // it reaches the session behind the lock screen.
+        if self.grab && self.pads.iter().any(|p| !p.grabbed) && self.last_grab.is_none_or(|t| t.elapsed() >= GRAB_RETRY) {
+            self.last_grab = Some(Instant::now());
+            for pad in self.pads.iter_mut().filter(|p| !p.grabbed) {
+                if pad.dev.grab().is_ok() {
+                    pad.grabbed = true;
+                    eprintln!("input: grabbed {} (someone else had it)", pad.path.display());
+                }
+            }
         }
 
         let mut out = Polled::default();
@@ -178,17 +197,17 @@ impl Pads {
                         }
                         let grabbed = if self.grab {
                             match dev.grab() {
-                                Ok(()) => " (grabbed)",
+                                Ok(()) => true,
                                 Err(e) => {
-                                    eprintln!("input: cannot grab {}: {e}", path.display());
-                                    ""
+                                    eprintln!("input: cannot grab {} (will try again): {e}", path.display());
+                                    false
                                 }
                             }
                         } else {
-                            ""
+                            false
                         };
-                        eprintln!("input: gamepad found: {} ({}){grabbed}", dev.name().unwrap_or("?"), path.display());
-                        self.pads.push(Pad { path, dev, axes });
+                        eprintln!("input: gamepad found: {} ({}){}", dev.name().unwrap_or("?"), path.display(), if grabbed { " (grabbed)" } else { "" });
+                        self.pads.push(Pad { path, dev, axes, grabbed });
                     }
                 }
                 // The node can show up before udev gives it its permissions: try again next scan.

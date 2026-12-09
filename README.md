@@ -94,8 +94,13 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
 - **Before a suspend** (`lock_on_suspend`): it holds a logind *delay* inhibitor on sleep. When the system
   is about to suspend it puts the lock screen up and lets the suspend go on as soon as it is on screen: the
   in-session one says so (it waits 2 s at most), LightDM's greeter is up once our session stops being the
-  active one (5 s at most). The lock screen covers the second or two the kernel still takes to
-  suspend, and it is what the resume shows. logind only waits `InhibitDelayMaxSec` for it: the package
+  active one (5 s at most). The lock screen is what the resume shows.
+  The lock screen takes its time, so that time is not seen: the moment the suspend is announced the
+  screen goes off (the backlight, as for the idle screen off), the sound goes off (see below) and the
+  gamepads are held (EVIOCGRAB) so that nothing pressed reaches the session behind. The lock screen,
+  which asks logind whether a suspend is under way, then neither lights the screen nor counts a thing
+  pressed until the resume; the resume lights the screen, with the lock screen already drawn. A suspend
+  that never comes is given up on after 30 s (the screen is lit and the pads are let go). logind only waits `InhibitDelayMaxSec` for it: the package
   installs `/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf` (6 s; the last drop-in wins, so it
   overrides nx-debian's 250 ms), which applies after a reboot. A suspend never waits longer than the lock
   screen takes.
@@ -104,7 +109,8 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
   greeter every output of the session's server is suspended, which also closes the sound card, so the greeter
   (another user, another audio server) can play sounds of its own on it; meanwhile
   `$XDG_RUNTIME_DIR/retrobox/sound-off` tells nx-debian's sleep hook to leave them alone at a resume, and they
-  are woken at the unlock. With the in-session lock screen every stream is muted but its own; the ones it
+  are woken at the unlock, muted first, given back the volume they had and unmuted a moment later, so that
+  a card that comes back at full volume is not heard. With the in-session lock screen every stream is muted but its own; the ones it
   muted are written down in `$XDG_RUNTIME_DIR/retrobox/muted-streams` (PulseAudio remembers a stream's mute for
   its application), and a power manager that starts unmutes what an earlier one left muted.
 - **Screen off** (`screen_off`, minutes, default 5, `0` = never): the backlight's `bl_power` when the user may
@@ -173,7 +179,10 @@ What both do:
   unlocks. Coming back under it closes the padlock again, and letting go then does nothing.
   `--png [--locked] --swipe X0,Y0,X1,Y1` draws it.
 - **Fade:** it fades to black (`fade_ms`) before handing the screen back.
-- **Screen off:** `lock_screen_off` seconds after the last input it turns the screen off (the backlight, else
+- **Power button:** the console's own keys (KEY_POWER, KEY_SLEEP, which the Switch's button sends, KEY_WAKEUP and
+  KEY_SUSPEND) are not presses and do not wake the screen: a tap on it suspends the console (nx-debian's
+  power-button, or logind), and counting the tap, the press that wakes it and the next tap would unlock.
+- **Screen off:** `lock_screen_off` seconds (60 by default) after the last input it turns the screen off (and suspends the system, unless `suspend_on_screen_off = no`) (the backlight, else
   X's DPMS or `wlopm`). The first input after that only turns it on. A resume turns it on too. It never leaves
   it dark: it lights it when it exits, when it is stopped and when it starts.
 - **X's own screen saver:** a gamepad is no input to X, so X's screen saver and DPMS timers (blanking after
@@ -182,7 +191,8 @@ What both do:
   of a pad counts as input to X. retrobox-power-manager does the same for the session's X server: while the pads
   are in use, X's idle time starts again.
 - **Pads are grabbed while it is up** (EVIOCGRAB): what is pressed on the lock screen does not reach
-  EmulationStation, the game or retrobox-inputd, which read the pads themselves.
+  EmulationStation, the game or retrobox-inputd, which read the pads themselves. A pad that someone else
+  holds (the power manager does, while a suspend is under way) is tried again every 200 ms.
 
 ## Packages and releases
 

@@ -13,6 +13,7 @@
 mod keys;
 mod lightdm;
 mod outputs;
+mod sleep;
 mod wayland;
 mod x11;
 

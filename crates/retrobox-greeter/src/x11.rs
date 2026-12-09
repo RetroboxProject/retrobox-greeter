@@ -147,7 +147,12 @@ pub fn run(
 
     // Whatever happens, the console is not left dark.
     let mut dark = Dark { screen: Backlight::new(), dpms: false };
-    dark.screen.force_on(); // an earlier greeter may have died with it off
+    // An earlier greeter may have died with it off. Not while a suspend is under way: the console
+    // was darkened on purpose (nx-debian's power button, retrobox-power-manager), so that these
+    // seconds are not seen, and the resume lights it.
+    if !crate::sleep::preparing() {
+        dark.screen.force_on();
+    }
     greeter_ui::term::install();
     let result = event_loop(&conn, &win, cfg, renderer, opts, on_confirm, &mut dark, canvas, buf);
     dark.wake(&conn);
@@ -181,6 +186,12 @@ impl Dark {
             set_dpms(conn, false);
             self.dpms = false;
         }
+    }
+
+    /// Lit whoever darkened it: the suspend that darkened the console is over.
+    fn light(&mut self, conn: &RustConnection) {
+        self.wake(conn);
+        self.screen.force_on();
     }
 }
 
@@ -326,7 +337,9 @@ fn event_loop(
             }
         }
 
-        // Keyboard: new presses only, never a held key's repeat.
+        // Keyboard: new presses only, never a held key's repeat. The console's power button is not
+        // one (a tap suspends it, and the press that wakes it comes in too): three taps would unlock.
+        raw_keys.retain(|k| !greeter_ui::lock::is_power_keycode(k.code));
         for code in keys.presses(&raw_keys) {
             if code == KEY_ESC && opts.closable {
                 return Ok(false);
@@ -334,6 +347,10 @@ fn event_loop(
             inputs.push(Input::Press(u32::from(code)));
         }
 
+        // A suspend under way: nothing is lit, nothing pressed counts (see `Driver::set_sleeping`).
+        if driver.set_sleeping(crate::sleep::preparing(), now) {
+            dark.light(conn);
+        }
         let step = driver.step(inputs, now);
         if step.pads_used && last_x_reset.elapsed() >= Duration::from_secs(1) {
             // To X they are no input: its screen saver would black the screen out under a player
@@ -346,6 +363,9 @@ fn event_loop(
         }
         if step.blank {
             dark.blank(conn);
+            if cfg.suspend_on_screen_off {
+                crate::sleep::suspend();
+            }
         }
         if step.done {
             match on_confirm() {

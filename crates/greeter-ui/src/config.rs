@@ -66,6 +66,8 @@ pub struct Config {
     pub swipe_distance: u32,
     /// Lock screen: seconds after the last input before the greeter turns the screen off. 0 = never.
     pub lock_screen_off: u32,
+    /// The greeter (login or lock screen) suspends the system when it turns the screen off.
+    pub suspend_on_screen_off: bool,
     /// Milliseconds of the fade to black when it unlocks. 0 = none.
     pub fade_ms: u32,
     pub show_date: bool,
@@ -98,7 +100,8 @@ impl Default for Config {
             unlock_presses: 3,
             unlock_window: 2.0,
             swipe_distance: 25,
-            lock_screen_off: 10,
+            lock_screen_off: 60,
+            suspend_on_screen_off: true,
             fade_ms: 250,
             show_date: true,
             show_battery: true,
@@ -174,6 +177,7 @@ impl Config {
                 "unlock_window" => set_num(&mut self.unlock_window, v, 0.3, 10.0),
                 "swipe_distance" => set_num(&mut self.swipe_distance, v, 5, 90),
                 "lock_screen_off" => set_num(&mut self.lock_screen_off, v, 0, 86_400),
+                "suspend_on_screen_off" => set_bool(&mut self.suspend_on_screen_off, v),
                 "fade_ms" => set_num(&mut self.fade_ms, v, 0, 2_000),
                 "show_date" => set_bool(&mut self.show_date, v),
                 "show_battery" => set_bool(&mut self.show_battery, v),
@@ -366,7 +370,10 @@ mod tests {
     #[test]
     fn lock_settings_parse_and_ignore_bad_values() {
         let mut c = Config::default();
-        assert_eq!((c.idle_lock, c.unlock_presses, c.lock_screen_off, c.fade_ms), (300, 3, 10, 250));
+        assert_eq!((c.idle_lock, c.unlock_presses, c.lock_screen_off, c.fade_ms), (300, 3, 60, 250));
+        assert!(c.suspend_on_screen_off);
+        c.apply("suspend_on_screen_off = no");
+        assert!(!c.suspend_on_screen_off);
         assert_eq!(c.screen_off, 5);
         c.apply("screen_off = 15\nscreen_off = 99999");
         assert_eq!(c.screen_off, 15);

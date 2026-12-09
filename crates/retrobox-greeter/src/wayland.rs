@@ -141,7 +141,11 @@ pub fn run(cfg: &Config, renderer: &mut Renderer) -> Res<bool> {
     queue.roundtrip(&mut st)?;
 
     let mut light = Backlight::new();
-    light.force_on(); // an earlier lock screen may have died with it off
+    // An earlier lock screen may have died with it off; but not while a suspend is under way: the
+    // console was darkened on purpose, and the resume lights it.
+    if !crate::sleep::preparing() {
+        light.force_on();
+    }
     let mut dpms = false;
     greeter_ui::term::install();
     let result = event_loop(&conn, &mut queue, &qh, &mut st, cfg, renderer, &mut light, &mut dpms);
@@ -180,12 +184,23 @@ fn event_loop(
             driver.set_size(w, h);
         }
 
-        let step = driver.step(std::mem::take(&mut st.inputs), now);
+        // A suspend under way: nothing is lit, nothing pressed counts (see `Driver::set_sleeping`).
+        let inputs = std::mem::take(&mut st.inputs);
+        if driver.set_sleeping(crate::sleep::preparing(), now) {
+            wake(light, dpms);
+            light.force_on();
+        }
+        let step = driver.step(inputs, now);
         if step.wake {
             wake(light, dpms);
         }
-        if step.blank && !light.off() {
-            *dpms = wlopm(false);
+        if step.blank {
+            if !light.off() {
+                *dpms = wlopm(false);
+            }
+            if cfg.suspend_on_screen_off {
+                crate::sleep::suspend();
+            }
         }
         if step.done {
             crate::x11::say("unlock");
@@ -374,8 +389,9 @@ impl Dispatch2<wl_keyboard::WlKeyboard, State> for Keyboard {
             wl_keyboard::Event::Leave { .. } => st.keys_down.clear(),
             wl_keyboard::Event::Key { key, state, .. } => match state {
                 WEnum::Value(wl_keyboard::KeyState::Pressed) => {
-                    // A press only once until it is let go; Wayland sends no repeats anyway.
-                    if st.keys_down.insert(key) {
+                    // A press only once until it is let go; Wayland sends no repeats anyway. The
+                    // console's power button is not one: a tap suspends it (see the X11 window).
+                    if st.keys_down.insert(key) && !greeter_ui::lock::is_power_key(key) {
                         // + 8: X's numbering, the same ids as the X11 lock screen.
                         st.inputs.push(Input::Press(key + 8));
                     }
