@@ -77,7 +77,7 @@ Priority: optional
 Maintainer: Manu Romero <manu4.2012@gmail.com>
 Homepage: https://github.com/RetroboxProject/retrobox-greeter
 Installed-Size: $(du -sk "$STAGE" | cut -f1)
-Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, fonts-noto-core | fonts-dejavu-core | fonts-liberation, lightdm
+Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, fonts-noto-core, lightdm
 Recommends: systemd
 Suggests: wlopm
 Breaks: retrobox-session-openbox (<< 0.2~), retrobox-session-labwc (<< 0.2~)

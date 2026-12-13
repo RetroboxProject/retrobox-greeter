@@ -232,7 +232,7 @@ sudo apt install ./retrobox-greeter_<version>_arm64.deb    # or _amd64.deb
 
 ## Requirements
 
-Noto Sans (`fonts-noto-core`; DejaVu or Liberation otherwise, or `font =` in `greeter.ini`), and an X server or a Wayland
+Noto Sans (`fonts-noto-core`, a dependency of the .deb; on other systems DejaVu or Liberation work too, or `font =` in `greeter.ini`), and an X server or a Wayland
 compositor with layer-shell (labwc). `wlopm`, optional, turns the screen off under Wayland when no backlight
 can be written.
 
