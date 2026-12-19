@@ -135,7 +135,7 @@ The same as retrobox-overlay's, at the same places of the screen: the time and t
 the top right the network icon (Ethernet, Wi-Fi by signal, or none) and the battery with its percentage (red at
 15 % or less, a bolt while charging). `src/system/status.rs` and `src/ui/battery.rs` of the overlay are the
 same files as `crates/greeter-ui/src/status.rs` and `battery.rs` here: change both. Text and icons are white
-(`foreground`) with a soft shadow, so they read on light wallpapers; the font is Noto Sans.
+(`foreground`) with a soft shadow, so they read on light wallpapers; the font is Nunito Sans (from retrobox-core; Noto Sans without it).
 
 **Wallpapers** (`wallpaper =`): from `/usr/share/retrobox/greeter/wallpapers`,
 `/usr/local/share/retrobox/greeter/wallpapers` and `~/.local/share/retrobox/wallpapers` (the greeter's
@@ -232,7 +232,7 @@ sudo apt install ./retrobox-greeter_<version>_arm64.deb    # or _amd64.deb
 
 ## Requirements
 
-Noto Sans (`fonts-noto-core`, a dependency of the .deb; on other systems DejaVu or Liberation work too, or `font =` in `greeter.ini`), and an X server or a Wayland
+Nunito Sans, which retrobox-core installs in `/usr/share/retrobox/fonts`; without it, Noto Sans (`fonts-noto-core`, a dependency of the .deb; on other systems DejaVu or Liberation work too, or `font =` in `greeter.ini`), and an X server or a Wayland
 compositor with layer-shell (labwc). `wlopm`, optional, turns the screen off under Wayland when no backlight
 can be written.
 
