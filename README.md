@@ -68,8 +68,9 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
   a password the greeter cancels and exits with `PAM asked for a password`.
 - **Switching on:** installing the greeter alone does not change LightDM. Retrobox's session packages
   (retrobox-system-settings' `retrobox-session-labwc` and `retrobox-session-openbox`, which depend on this
-  package) write `/etc/lightdm/lightdm.conf.d/60-retrobox-session.conf`: this greeter, its PAM service and **no
-  autologin** (the greeter is the login, and the lock screen). On any other machine, copy
+  package) write `/etc/lightdm/lightdm.conf.d/60-retrobox-session.conf`: this greeter, its PAM service and
+  LightDM's **autologin**, so the machine boots straight into the session, and the greeter is the lock screen and
+  what comes after a session ends. On any other machine, copy
   `/usr/share/retrobox-greeter/examples/50-retrobox-greeter.conf` to `/etc/lightdm/lightdm.conf.d/`, and delete
   it to go back. Try it first with `lightdm --test-mode --debug`.
 - The greeter is not resettable, so on a lock LightDM starts a fresh one.
@@ -131,9 +132,14 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
 
 ## The screen
 
-The same as retrobox-overlay's, at the same places of the screen: the time and the date at the top left, and at
-the top right the network icon (Ethernet, Wi-Fi by signal, or none) and the battery with its percentage (red at
-15 % or less, a bolt while charging). `src/system/status.rs` and `src/ui/battery.rs` of the overlay are the
+At the top right, retrobox-overlay's status line, with its sizes, its bold text and its place: the network icon
+(Ethernet, Wi-Fi by signal, or none) and the battery with its percentage (its icon by quarters, red at 15 % or
+less, one of its own while charging). At the bottom, as high as the overlay's help and with its text, how to go on or the padlock.
+The big clock, at the top left, is the greeter's own.
+Sizes are the overlay's, in millimetres: `dpi` in the `[display]` section of its `overlay.ini`
+(`/etc/retrobox`, then `~/.config/retrobox` where it can be read) sizes both; only the clock follows the
+screen's height. The sizes in `crates/greeter-ui/src/render.rs` are those of the overlay's `src/ui/panel.rs`, and
+`src/system/status.rs` and `src/ui/battery.rs` of the overlay are the
 same files as `crates/greeter-ui/src/status.rs` and `battery.rs` here: change both. Text and icons are white
 (`foreground`) with a soft shadow, so they read on light wallpapers; the font is Nunito (from retrobox-core; Noto Sans without it).
 

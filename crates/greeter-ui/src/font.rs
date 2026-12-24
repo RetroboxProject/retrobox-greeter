@@ -3,7 +3,7 @@
 //! the transparent layers the shadows are made from).
 
 use fontdue::{Font as Face, FontSettings, Metrics};
-use std::{collections::HashMap, fs, process::Command};
+use std::{collections::HashMap, fs, path::Path, process::Command};
 use tiny_skia::Pixmap;
 
 /// Where retrobox-core puts Nunito, at fixed paths because the greeter runs as `lightdm`,
@@ -30,6 +30,14 @@ const FALLBACK: &[&str] = &[
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
 ];
 
+/// The two weights of the screen's font.
+pub struct Fonts {
+    pub regular: Font,
+    /// The regular one again when the font has no bold file next to it.
+    pub bold: Font,
+}
+
+/// One weight of it.
 pub struct Font {
     face: Face,
     glyphs: HashMap<(char, u32), (Metrics, Vec<u8>)>,
@@ -40,6 +48,15 @@ fn load(path: &str) -> Result<Face, String> {
     Face::from_bytes(data, FontSettings::default()).map_err(|e| format!("{path}: {e}"))
 }
 
+/// The bold file next to a font's: `Name-Bold.ttf` for `Name-Regular.ttf` or `Name.ttf`.
+fn bold_sibling(path: &str) -> Option<String> {
+    let path = Path::new(path);
+    let stem = path.file_stem()?.to_str()?;
+    let base = stem.strip_suffix("-Regular").unwrap_or(stem);
+    let bold = path.with_file_name(format!("{base}-Bold.{}", path.extension()?.to_str()?));
+    bold.is_file().then(|| bold.to_string_lossy().into_owned())
+}
+
 /// fontconfig's file for Noto Sans, if it has one by that name.
 fn fontconfig_noto() -> Option<String> {
     let out = Command::new("fc-match").args(["-f", "%{file}", "Noto Sans:style=Regular"]).output().ok()?;
@@ -47,22 +64,33 @@ fn fontconfig_noto() -> Option<String> {
     path.contains("NotoSans").then_some(path)
 }
 
-impl Font {
+impl Fonts {
     /// `configured` (`font =`) if set, else Nunito (retrobox-core's), else Noto Sans, else
     /// DejaVu or Liberation.
     pub fn new(configured: &str) -> Result<Self, String> {
-        let face = if configured.is_empty() {
+        let found = |p: &str| load(p).ok().map(|face| (p.to_owned(), face));
+        let (path, regular) = if configured.is_empty() {
             NUNITO
                 .iter()
                 .chain(NOTO)
-                .find_map(|p| load(p).ok())
-                .or_else(|| fontconfig_noto().and_then(|p| load(&p).ok()))
-                .or_else(|| FALLBACK.iter().find_map(|p| load(p).ok()))
+                .find_map(|p| found(p))
+                .or_else(|| fontconfig_noto().and_then(|p| found(&p)))
+                .or_else(|| FALLBACK.iter().find_map(|p| found(p)))
                 .ok_or("no font found: install retrobox-core or fonts-noto-core, or set `font =` in greeter.ini")?
         } else {
-            load(configured)?
+            (configured.to_owned(), load(configured)?)
         };
-        Ok(Self { face, glyphs: HashMap::new() })
+        let bold = match bold_sibling(&path).and_then(|p| load(&p).ok()) {
+            Some(face) => face,
+            None => load(&path)?,
+        };
+        Ok(Self { regular: Font::of(regular), bold: Font::of(bold) })
+    }
+}
+
+impl Font {
+    fn of(face: Face) -> Self {
+        Self { face, glyphs: HashMap::new() }
     }
 
     fn glyph(&mut self, ch: char, px: f32) -> &(Metrics, Vec<u8>) {

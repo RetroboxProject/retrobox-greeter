@@ -4,7 +4,10 @@
 //! session without touching the administrator's file.
 //! Flat `key = value` lines; `[sections]`, `#` and `;` comments are ignored.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub const SYSTEM_CONFIG: &str = "/etc/retrobox/greeter.ini";
 /// The sessions the Retrobox packages install, in the order the greeter tries them when `session`
@@ -208,6 +211,35 @@ impl Config {
     }
 }
 
+/// The screen's pixels per inch, retrobox-overlay's: `dpi` in the `[display]` section of its
+/// `overlay.ini`, from `/etc/retrobox` and then from the `~/.config/retrobox` of each of `homes`
+/// (those that can be read), so one setting sizes both. By default the overlay's, the Switch's;
+/// 0: sizes follow the screen's height.
+pub fn overlay_dpi(homes: &[PathBuf]) -> f32 {
+    let system = PathBuf::from("/etc/retrobox");
+    std::iter::once(system)
+        .chain(homes.iter().map(|home| home.join(".config/retrobox")))
+        .filter_map(|dir| dpi_of(&fs::read_to_string(dir.join("overlay.ini")).ok()?))
+        .last()
+        .unwrap_or(237.0)
+}
+
+/// `dpi` in the `[display]` section of an `overlay.ini`, within the overlay's limits.
+fn dpi_of(ini: &str) -> Option<f32> {
+    let mut section = "";
+    let mut dpi = None;
+    for line in ini.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim();
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| section == "display") {
+            if key.trim() == "dpi" {
+                dpi = value.trim().parse::<f32>().ok().or(dpi);
+            }
+        }
+    }
+    dpi.map(|n| if n > 0.0 { n.clamp(72.0, 600.0) } else { 0.0 })
+}
+
 /// A number in `lo..=hi`; text that is not one, or is out of range, leaves the value as it was.
 fn set_num<T: std::str::FromStr + PartialOrd + Copy>(out: &mut T, v: &str, lo: T, hi: T) {
     if let Ok(n) = v.parse::<T>() {
@@ -330,6 +362,15 @@ mod tests {
         assert_eq!((c.display.as_str(), c.resolution), ("auto", Resolution::Size(1920, 1080, None)));
         c.apply("resolution = auto\nwallpaper =");
         assert_eq!((c.resolution, c.wallpaper.clone()), (Resolution::Auto, Wallpaper::None));
+    }
+
+    #[test]
+    fn the_dpi_is_the_overlays() {
+        assert_eq!(dpi_of("[overlay]\ndpi = 90\n; dpi = 91\n[display]\n; dpi = 92\ndpi = 160\n[osk]\ndpi=93"), Some(160.0));
+        assert_eq!(dpi_of("[display]\ndpi = 0"), Some(0.0));
+        assert_eq!(dpi_of("[display]\ndpi = 9000"), Some(600.0));
+        assert_eq!(dpi_of("[display]\ndpi = nope"), None);
+        assert_eq!(dpi_of("dpi = 100"), None);
     }
 
     #[test]

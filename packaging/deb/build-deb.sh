@@ -87,7 +87,7 @@ Description: Switch-style greeter, lock screen and power manager
  times, as on the Switch. As a LightDM greeter it logs in, and it is the
  lock screen of the sessions LightDM starts. Installing it does not switch
  LightDM over: Retrobox's session packages (retrobox-session-labwc and
- retrobox-session-openbox) do, with no autologin; by hand, see
+ retrobox-session-openbox) do, with autologin at boot; by hand, see
  /usr/share/retrobox-greeter/examples. It logs in retrobox-labwc, else
  retrobox-openbox.
  .

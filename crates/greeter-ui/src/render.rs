@@ -1,16 +1,16 @@
 //! The screen: the plain background or a wallpaper, and over it, white and with a soft shadow, what
-//! retrobox-overlay shows where it shows it: the big clock (time and date) at the top left, the
-//! network and the battery at the top right (the overlay's status line, over its menu); then the
-//! greeter's own, at the bottom: how to go on, or the padlock; the run of presses; what went wrong.
+//! retrobox-overlay shows where it shows it: the network and the battery at the top right (its status
+//! line), and at the bottom, where its help is, how to go on, or the padlock. The greeter's own: the
+//! big clock (time and date) at the top left; the run of presses; what went wrong.
 //!
-//! Sizes follow the screen's height (and, as in the overlay, its shorter side), so it looks the same
-//! on the Switch's 1280x720 and on a 1080p monitor. Each element is drawn once with its shadow (a
+//! Sizes are the overlay's: millimetres, from the screen's density (`dpi` in `overlay.ini`). Only
+//! the clock's follow the screen's height. Each element is drawn once with its shadow (a
 //! `Sprite`) and only drawn again when it changes; a frame where nothing changed is not drawn at all.
 
 use crate::{
     battery,
-    config::Config,
-    font::Font,
+    config::{overlay_dpi, Config},
+    font::{Font, Fonts},
     gesture::SwipeView,
     icons::NetIcon,
     shadow::{Rect, Sprite},
@@ -23,23 +23,31 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 const LOW: [u8; 3] = battery::LOW;
 
-// retrobox-overlay's sizes, as fractions of the screen's height (h) or its shorter side (m).
-/// The clock (ui/clock.rs): the time's and the date's size (h), their line height, and the space
-/// between the text and the screen's top and left edges (h).
+/// The clock, the greeter's own (the overlay's is a small one in its status line): the time's and
+/// the date's size, their line height, and the space between the text and the screen's top and left
+/// edges, relative to the screen's height.
 const TIME_SIZE: f32 = 0.095;
 const DATE_SIZE: f32 = 0.035;
 const CLOCK_LINE: f32 = 1.25;
 const CLOCK_MARGIN: f32 = 0.045;
-/// The status line (ui/panel.rs): the theme's small text (m) made larger, its line height, the
-/// icons from its capitals' height, and the space above it (h).
-const SMALL_SIZE: f32 = 0.035;
-const STATUS_SCALE: f32 = 1.5;
+
+// The rest has retrobox-overlay's sizes, weights and places (its src/ui/panel.rs, with the same
+// names; change both), relative to its `unit`: the screen's height scaled to its density.
+const REFERENCE_DPI: f32 = 158.0;
+const REFERENCE_HEIGHT: f32 = 720.0;
+const FONT_SIZE_SMALL: f32 = 0.0183;
+const FONT_SIZE_MEDIUM: f32 = 0.0232;
 const LINE_SPACING: f32 = 1.5;
+/// The status line: bold small text, larger; its space to the screen's top and right edges; the
+/// icons, from the height of the text's capitals; half the height of its digits.
+const STATUS_SCALE: f32 = 1.25;
+const SIDE_MARGIN: f32 = 0.0171;
 const ICON_SCALE: f32 = 1.35;
-const STATUS_TOP: f32 = 0.019;
-/// The menu the status line sits on: half the screen or 33 times the width of an "S" in the menu's
-/// font (m), whichever is smaller, but at least a third of it; its padding.
-const MENU_FONT: f32 = 0.045;
+const HALF_DIGIT: f32 = 0.355;
+/// The help strip at the bottom of the screen: its height, its glyphs, and the space after one.
+const HELP_HEIGHT: f32 = 0.0683;
+const HELP_GLYPH: f32 = 0.0268;
+const HELP_GAP: f32 = 0.0098;
 
 /// What the screen says besides the clock: the greeter's state.
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,7 +97,8 @@ struct Layout {
     /// The screen's size.
     w: f32,
     h: f32,
-    /// The greeter's own elements' scale (720 px high = 1).
+    /// The overlay's `unit`, and the scale of the greeter's own elements (the Switch's screen = 1).
+    unit: f32,
     s: f32,
     /// The clock's left and top, its sizes and line heights.
     clock: (f32, f32),
@@ -99,29 +108,37 @@ struct Layout {
     status: (f32, f32),
     status_text: (f32, f32),
     icon: f32,
-    /// The bottom line's baseline.
-    base: f32,
+    /// The bottom line's strip: its top and its height.
+    strip: (f32, f32),
 }
 
 impl Layout {
-    fn new(font: &mut Font, w: f32, h: f32) -> Self {
-        let m = w.min(h);
-        let menu = (w * 0.5).min(33.0 * font.measure("S", m * MENU_FONT)).max(w / 3.0);
-        let padding = (menu * 0.04).max(20.0);
-        let small = m * SMALL_SIZE;
-        let s = h / 720.0;
+    fn new(w: f32, h: f32, dpi: f32) -> Self {
+        let unit = if dpi > 0.0 { dpi * REFERENCE_HEIGHT / REFERENCE_DPI } else { h };
+        let px = unit * FONT_SIZE_SMALL * STATUS_SCALE;
+        let line = px * LINE_SPACING;
+        let margin = (unit * SIDE_MARGIN).round();
+        // the empty space above the digits in their line is not part of the margin
+        let lead = ((line - 2.0 * HALF_DIGIT * px) / 3.0).max(0.0);
+        let strip = (unit * HELP_HEIGHT).round();
         Self {
             w,
             h,
-            s,
+            unit,
+            s: unit / 1080.0,
             clock: (h * CLOCK_MARGIN, h * CLOCK_MARGIN),
             time: (h * TIME_SIZE, h * TIME_SIZE * CLOCK_LINE),
             date: (h * DATE_SIZE, h * DATE_SIZE * CLOCK_LINE),
-            status: (w - padding, h * STATUS_TOP),
-            status_text: (small * STATUS_SCALE, small * LINE_SPACING * STATUS_SCALE),
-            icon: (small * 0.7 * STATUS_SCALE * ICON_SCALE).round().max(1.0),
-            base: h - 72.0 * s,
+            status: (w - margin, (margin - lead).floor()),
+            status_text: (px, line),
+            icon: (px * 0.7 * ICON_SCALE).round().max(1.0),
+            strip: (h - strip, strip),
         }
+    }
+
+    /// The middle of the dots, over the bottom line.
+    fn dots(&self) -> f32 {
+        self.strip.0 - 12.0 * self.s
     }
 }
 
@@ -207,16 +224,18 @@ fn cached<K: PartialEq>(slot: &mut Option<(K, Sprite)>, key: K, make: impl FnOnc
 }
 
 pub struct Renderer {
-    font: Font,
+    fonts: Fonts,
+    dpi: f32,
     backdrop: Backdrop,
 }
 
 impl Renderer {
-    /// `homes`: whose `~/.local/share/retrobox/wallpapers` count (the greeter's, the user's).
+    /// `homes`: whose `~/.local/share/retrobox/wallpapers` and `overlay.ini` count (the greeter's,
+    /// the user's).
     pub fn new(cfg: &Config, homes: &[PathBuf]) -> Result<Self, String> {
         let dirs = wallpaper::dirs(homes);
         let backdrop = Backdrop::new(&cfg.wallpaper, &dirs, Duration::from_secs(cfg.wallpaper_interval.into()));
-        Ok(Self { font: Font::new(&cfg.font)?, backdrop })
+        Ok(Self { fonts: Fonts::new(&cfg.font)?, dpi: overlay_dpi(homes), backdrop })
     }
 
     /// Waits for the wallpaper (for a single frame: `--png`).
@@ -236,8 +255,7 @@ impl Renderer {
     pub fn draw(&mut self, canvas: &mut Canvas, cfg: &Config, info: &Info, view: View, t: f32, now: Instant) -> Option<Rect> {
         self.backdrop.tick(canvas.size(), now);
         let (w, h) = (canvas.pix.width() as f32, canvas.pix.height() as f32);
-        let font = &mut self.font;
-        let layout = canvas.layout.get_or_insert_with(|| Layout::new(font, w, h));
+        let layout = canvas.layout.get_or_insert_with(|| Layout::new(w, h, self.dpi));
         let base_key = BaseKey {
             info: info.clone(),
             locked: view.locked,
@@ -280,7 +298,7 @@ impl Renderer {
                 }
             };
             wallpaper::draw(&self.backdrop, &mut canvas.stills, target, cfg.background, now);
-            Self::draw_still(&mut self.font, layout, (&mut canvas.clock, &mut canvas.status, &mut canvas.bottom, &mut canvas.error, &mut canvas.dots), target, cfg, info, view);
+            Self::draw_still(&mut self.fonts, layout, (&mut canvas.clock, &mut canvas.status, &mut canvas.bottom, &mut canvas.error, &mut canvas.dots), target, cfg, info, view);
         }
         if let Some(base) = &still {
             canvas.pix.data_mut().copy_from_slice(base.data());
@@ -297,7 +315,7 @@ impl Renderer {
     /// lock screen's padlock, the dots, the error.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn draw_still(
-        font: &mut Font,
+        fonts: &mut Fonts,
         layout: &Layout,
         (clock_slot, status_slot, bottom_slot, error_slot, dots_slot): (
             &mut Option<((String, String, bool), Sprite)>,
@@ -313,31 +331,31 @@ impl Renderer {
     ) {
         let fg = cfg.foreground;
         let clock_key = (info.time.clone(), info.date.clone(), cfg.show_date);
-        if let Some(sprite) = cached(clock_slot, clock_key, || clock(font, layout, info, cfg.show_date, fg)) {
+        if let Some(sprite) = cached(clock_slot, clock_key, || clock(&mut fonts.regular, layout, info, cfg.show_date, fg)) {
             sprite.draw(target, 1.0);
         }
         let mut shown = info.status;
         shown.battery = shown.battery.filter(|_| cfg.show_battery);
         shown.network = shown.network.filter(|_| cfg.show_network);
-        if let Some(sprite) = cached(status_slot, shown, || status(font, layout, shown, fg)) {
+        if let Some(sprite) = cached(status_slot, shown, || status(&mut fonts.bold, layout, shown, fg)) {
             sprite.draw(target, 1.0);
         }
         if view.locked {
             let text = locked_text(&cfg.language()).to_owned();
-            if let Some(sprite) = cached(bottom_slot, (true, text.clone()), || bottom_line(font, layout, true, &text, cfg)) {
+            if let Some(sprite) = cached(bottom_slot, (true, text.clone()), || bottom_line(&mut fonts.regular, layout, true, &text, cfg)) {
                 sprite.draw(target, 1.0);
             }
         }
         // the run of presses: the same at the login and the lock screen
         let (done, needed) = view.progress;
         if done > 0 && needed > 1 {
-            let at = (layout.w / 2.0, layout.base - 62.0 * layout.s);
+            let at = (layout.w / 2.0, layout.dots());
             if let Some(sprite) = cached(dots_slot, (done.min(needed), needed), || dots(layout, done.min(needed), needed, at, cfg)) {
                 sprite.draw(target, 1.0);
             }
         }
         if let Some(msg) = view.error.filter(|m| !m.is_empty()) {
-            if let Some(sprite) = cached(error_slot, msg.to_owned(), || error(font, layout, msg)) {
+            if let Some(sprite) = cached(error_slot, msg.to_owned(), || error(&mut fonts.regular, layout, msg)) {
                 sprite.draw(target, 1.0);
             }
         }
@@ -351,7 +369,7 @@ impl Renderer {
         if let Some(pulse) = key.pulse {
             let lang = cfg.language();
             let text = if cfg.hint.is_empty() { hint_text(&lang, cfg.unlock_presses) } else { cfg.hint.clone() };
-            let font = &mut self.font;
+            let font = &mut self.fonts.regular;
             if let Some(sprite) = cached(&mut canvas.bottom, (false, text.clone()), || bottom_line(font, layout, false, &text, cfg)) {
                 sprite.draw(&mut canvas.pix, 0.62 + 0.38 * f32::from(pulse) / 64.0);
                 area = Some(sprite.bounds());
@@ -397,14 +415,15 @@ fn clock(font: &mut Font, l: &Layout, info: &Info, show_date: bool, fg: [u8; 3])
     })
 }
 
-/// The overlay's status line at the top right, right to left: the battery's percentage, the
-/// battery, the network.
+/// The overlay's status line at the top right, in bold, right to left: the battery's percentage,
+/// the battery, the network.
 fn status(font: &mut Font, l: &Layout, st: Status, fg: [u8; 3]) -> Option<Sprite> {
     if st.battery.is_none() && st.network.is_none() {
         return None;
     }
     let ((right, top), (px, lh), icon) = (l.status, l.status_text, l.icon);
-    let base = top + font.baseline(px, lh);
+    // whole pixels, as the overlay's text goes
+    let base = (top + font.baseline(px, lh)).floor();
     // the icons centred on the digits' ink, not on the line
     let icon_top = (base - font.digits_middle(px) - icon / 2.0).round();
     let gap = icon * 0.6;
@@ -424,7 +443,7 @@ fn status(font: &mut Font, l: &Layout, st: Status, fg: [u8; 3]) -> Option<Sprite
         let color = tiny_skia::Color::from_rgba8(fg[0], fg[1], fg[2], 255);
         if let (Some(b), Some(p)) = (st.battery, percent.as_deref()) {
             x -= percent_w;
-            font.draw(pix, p, px, x, base + dy, fg, 1.0);
+            font.draw(pix, p, px, x + 1.0, base + dy, fg, 1.0);
             x -= icon * 0.25 + battery_w;
             if let Some(image) = battery::render(b.percent, b.charging, icon, color) {
                 blit(pix, &image, (x, icon_top + dy));
@@ -444,32 +463,37 @@ fn blit(pix: &mut Pixmap, image: &Pixmap, (x, y): (f32, f32)) {
     pix.draw_pixmap(x.round() as i32, y.round() as i32, image.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
 }
 
-/// The bottom line, centred: the login screen's hint, or the lock screen's padlock and "Locked".
+/// The bottom line, like a prompt of the overlay's help strip but centred: the login screen's hint,
+/// or the lock screen's padlock and "Locked".
 fn bottom_line(font: &mut Font, l: &Layout, locked: bool, text: &str, cfg: &Config) -> Option<Sprite> {
-    let (s, base, px) = (l.s, l.base, 30.0 * l.s);
+    let ((top, height), px) = (l.strip, l.unit * FONT_SIZE_SMALL);
+    let base = top + font.baseline(px, height);
     let tw = font.measure(text, px);
-    let (iw, gap) = if locked { (22.0 * s, 14.0 * s) } else { (0.0, 0.0) };
+    let glyph = (l.unit * HELP_GLYPH).round();
+    // the padlock, as high as a glyph: its shackle is about half its width over its body
+    let (iw, gap) = if locked { (glyph * 0.68, (l.unit * HELP_GAP).round()) } else { (0.0, 0.0) };
     let width = iw + gap + tw;
     let x0 = (l.w - width) / 2.0;
     let fg = cfg.foreground;
-    Sprite::new((x0, base - px, width, px * 1.3), l.h as u32, |pix, (dx, dy)| {
+    Sprite::new((x0, top + (height - glyph) / 2.0, width, glyph), l.h as u32, |pix, (dx, dy)| {
         if locked {
-            padlock(pix, x0 + dx, base + dy, iw, s, fg, 1.0, false);
+            padlock(pix, x0 + dx, top + (height + glyph) / 2.0 + dy, iw, l.s, fg, 1.0, false);
         }
         font.draw(pix, text, px, x0 + iw + gap + dx, base + dy, fg, 1.0);
     })
 }
 
-/// What went wrong, above the bottom line; shrunk rather than cut if it is long.
+/// What went wrong, over the dots, as large as the overlay's entries; shrunk rather than cut if it
+/// is long.
 fn error(font: &mut Font, l: &Layout, msg: &str) -> Option<Sprite> {
     let w = l.w;
-    let mut px = 28.0 * l.s;
+    let mut px = l.unit * FONT_SIZE_MEDIUM;
     let mut mw = font.measure(msg, px);
     if mw > w * 0.92 {
         px *= w * 0.92 / mw;
         mw = font.measure(msg, px);
     }
-    let (x, base) = ((w - mw) / 2.0, l.base - 112.0 * l.s);
+    let (x, base) = ((w - mw) / 2.0, l.dots() - 40.0 * l.s);
     Sprite::new((x, base - px, mw, px * 1.3), l.h as u32, |pix, (dx, dy)| {
         font.draw(pix, msg, px, x + dx, base + dy, LOW, 1.0);
     })
