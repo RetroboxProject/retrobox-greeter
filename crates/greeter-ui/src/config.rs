@@ -16,7 +16,7 @@ pub struct Config {
     pub background: [u8; 3],
     pub foreground: [u8; 3],
     pub accent: [u8; 3],
-    /// Font used for everything; empty = Nunito Sans (retrobox-core's), else Noto Sans, else DejaVu
+    /// Font used for everything; empty = Nunito (retrobox-core's), else Noto Sans, else DejaVu
     /// or Liberation.
     pub font: String,
     /// `strftime` format of the big clock's time; empty = the overlay's (`%H:%M:%S`).

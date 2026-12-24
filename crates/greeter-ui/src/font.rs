@@ -1,4 +1,4 @@
-//! The screen's font, Nunito Sans (as Retrobox's overlay), rasterised with
+//! The screen's font, Nunito (as Retrobox's overlay), rasterised with
 //! fontdue and drawn with its coverage into premultiplied RGBA, over anything (the opaque frame, or
 //! the transparent layers the shadows are made from).
 
@@ -6,14 +6,14 @@ use fontdue::{Font as Face, FontSettings, Metrics};
 use std::{collections::HashMap, fs, process::Command};
 use tiny_skia::Pixmap;
 
-/// Where retrobox-core puts Nunito Sans, at fixed paths because the greeter runs as `lightdm`,
+/// Where retrobox-core puts Nunito, at fixed paths because the greeter runs as `lightdm`,
 /// before any session, and cannot know where core is installed: its packages (`/usr/share`) and
 /// `install.sh` (`/usr/local/share`). Static Regular only: fontdue does not read variable fonts.
 const NUNITO: &[&str] = &[
-    "/usr/share/retrobox/fonts/NunitoSans-Regular.ttf",
-    "/usr/local/share/retrobox/fonts/NunitoSans-Regular.ttf",
+    "/usr/share/retrobox/fonts/Nunito-Regular.ttf",
+    "/usr/local/share/retrobox/fonts/Nunito-Regular.ttf",
 ];
-/// When there is no Nunito Sans (retrobox-core is not installed): Noto Sans. Debian and Ubuntu
+/// When there is no Nunito (retrobox-core is not installed): Noto Sans. Debian and Ubuntu
 /// (fonts-noto-core), Fedora (google-noto-sans-fonts, or the variable font), Arch (noto-fonts).
 const NOTO: &[&str] = &[
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
@@ -48,7 +48,7 @@ fn fontconfig_noto() -> Option<String> {
 }
 
 impl Font {
-    /// `configured` (`font =`) if set, else Nunito Sans (retrobox-core's), else Noto Sans, else
+    /// `configured` (`font =`) if set, else Nunito (retrobox-core's), else Noto Sans, else
     /// DejaVu or Liberation.
     pub fn new(configured: &str) -> Result<Self, String> {
         let face = if configured.is_empty() {
