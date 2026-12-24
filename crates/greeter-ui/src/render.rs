@@ -682,11 +682,11 @@ mod tests {
     fn an_unchanged_frame_is_not_drawn_again() {
         let cfg = Config::default();
         let Ok(mut r) = Renderer::new(&cfg, &[]) else { return }; // no font on this machine
-        let mut canvas = Canvas::new(320, 180).unwrap();
+        let mut canvas = Canvas::new(1280, 720).unwrap();
         let info = Info { time: "12:00:00".into(), date: "Today".into(), status: Status::default() };
         let view = View { locked: true, ..View::default() };
         let now = Instant::now();
-        let full = Some(Rect { x: 0, y: 0, w: 320, h: 180 });
+        let full = Some(Rect { x: 0, y: 0, w: 1280, h: 720 });
         assert_eq!(r.draw(&mut canvas, &cfg, &info, view, 0.0, now), full);
         assert_eq!(r.draw(&mut canvas, &cfg, &info, view, 0.5, now), None, "the lock screen does not pulse");
         let later = Info { time: "12:00:01".into(), ..info.clone() };
@@ -697,9 +697,9 @@ mod tests {
         let login = View { locked: false, ..View::default() };
         assert_eq!(r.draw(&mut canvas, &cfg, &later, login, 0.0, now), full);
         let hint = r.draw(&mut canvas, &cfg, &later, login, 0.6, now).expect("the hint pulsed");
-        assert!(hint.y > 90 && hint.w < 320, "{hint:?}");
+        assert!(hint.y > 360 && hint.w < 1280, "{hint:?}");
         let before = canvas.pixmap().clone();
-        let mut whole = Canvas::new(320, 180).unwrap();
+        let mut whole = Canvas::new(1280, 720).unwrap();
         r.draw(&mut whole, &cfg, &later, login, 0.6, now);
         assert!(before.data() == whole.pixmap().data(), "drawing a part gives the same frame as drawing all");
     }
