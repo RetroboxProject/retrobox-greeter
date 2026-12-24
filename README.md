@@ -25,7 +25,7 @@ protocol is tested against a fake daemon, not yet against a real LightDM.
   windowing. The drawing is behind the `screen` feature (on by default; the power manager leaves it out).
 - `crates/retrobox-greeter`: the X11 window (`x11.rs`), the outputs of LightDM's X server (`outputs.rs`), the
   Wayland layer surface (`wayland.rs`) and the LightDM protocol (`lightdm.rs`).
-- `assets/icons`: the network icons (the overlay's, see `assets/icons/NOTICE`).
+- `assets/icons`: the network and battery icons (the overlay's, see `assets/icons/NOTICE`).
 - `crates/retrobox-power-manager`: logind, idleness, the screen off, org.freedesktop.ScreenSaver.
 - `data/session.d`: the session step that starts the power manager; `data/releases.d`: the repository for
   `retrobox-update`; `component.ini`: the component's manifest.
@@ -244,4 +244,4 @@ can be written.
 
 ## License
 
-GPL-3.0-only. The network icons are Remix Icon's (Apache-2.0) and Lucide's (ISC): `assets/icons/NOTICE`.
+GPL-3.0-only. The network icons are Remix Icon's (Apache-2.0) and Lucide's (ISC), the battery's EmulationStation's (MIT): `assets/icons/NOTICE`.

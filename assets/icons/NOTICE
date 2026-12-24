@@ -11,6 +11,10 @@ Lucide (https://lucide.dev), Copyright (c) Lucide Icons and Contributors, ISC
 license (LICENSE-lucide): ethernet-port, its strokes turned into shapes
 (outlines filled), with sharper corners, to match Remix Icon.
 
-battery-empty, battery-25, battery-50, battery-75, battery-full and
-battery-charging: added by Retrobox's author, each a single shape on a 16x16
-grid. retrobox-overlay and retrobox-greeter have the same ones.
+EmulationStation (https://github.com/batocera-linux/batocera-emulationstation,
+and RetroboxProject/retrostation, forked from it), Copyright (c) 2014 Alec
+Lofquist, MIT license (LICENSE-emulationstation): battery-empty, battery-25,
+battery-50, battery-75, battery-full and battery-charging, its
+resources/battery (battery-charging is its incharge.svg), only cleaned up to
+take the text's colour. A 16x16 grid. retrobox-overlay and retrobox-greeter
+have the same ones.
