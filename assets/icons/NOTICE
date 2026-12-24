@@ -1,5 +1,5 @@
 The network's icons, the same as retrobox-overlay's (its assets/icons): every
-one a filled shape on a 24x24 grid, built into the greeter.
+one a filled shape on a 24x24 grid (but where said), built into the greeter.
 
 Remix Icon 4.5.0 (https://remixicon.com), Copyright (c) 2017 Remix Design,
 Apache License 2.0 (LICENSE-remixicon): signal-wifi-fill, signal-wifi-line and
@@ -11,5 +11,6 @@ Lucide (https://lucide.dev), Copyright (c) Lucide Icons and Contributors, ISC
 license (LICENSE-lucide): ethernet-port, its strokes turned into shapes
 (outlines filled), with sharper corners, to match Remix Icon.
 
-The battery is drawn, not an icon file (crates/greeter-ui/src/battery.rs, the
-same as retrobox-overlay's).
+battery-empty, battery-25, battery-50, battery-75, battery-full and
+battery-charging: added by Retrobox's author, each a single shape on a 16x16
+grid. retrobox-overlay and retrobox-greeter have the same ones.
