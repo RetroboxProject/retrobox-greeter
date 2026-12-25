@@ -1,41 +1,53 @@
-//! The network and the battery, from sysfs and procfs: no daemons, no D-Bus,
-//! cheap enough to read once a second.
+//! The network and the battery, read as Retrostation does (its
+//! `queryNetworkInformation` and `queryBatteryInformation`): NetworkManager
+//! says what the machine is connected through, and sysfs the charge.
 //!
 //! The same file is in retrobox-overlay (`src/system/status.rs`):
 //! the overlay and the lock screen read and show both alike. Change both.
 
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, Once, PoisonError, mpsc};
+use std::thread;
+use std::time::Duration;
+use zbus::blocking::Connection;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 const NET_DIR: &str = "/sys/class/net";
 const POWER_DIR: &str = "/sys/class/power_supply";
-const WIRELESS: &str = "/proc/net/wireless";
-/// The best link quality `/proc/net/wireless` reports.
-const MAX_QUALITY: f32 = 70.0;
+const ROUTES: &str = "/proc/net/route";
 
-/// How the computer is connected; a cable wins over Wi-Fi.
-#[derive(Debug, Clone, Copy, PartialEq)]
+const NM: &str = "org.freedesktop.NetworkManager";
+const NM_PATH: &str = "/org/freedesktop/NetworkManager";
+const NM_ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const NM_ACCESS_POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
+
+/// How often the network is read.
+const NETWORK_EVERY: Duration = Duration::from_secs(5);
+/// How long the first reading may keep the first picture waiting (it takes
+/// a few milliseconds).
+const FIRST_READING: Duration = Duration::from_millis(150);
+
+/// What the computer is connected through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
     Wired,
-    /// The signal, 0 to 1 (None: unknown).
-    Wifi(Option<f32>),
-    /// Network hardware, but no connection.
-    Offline,
+    /// The signal, 0 to 100 (None: unknown).
+    Wifi(Option<u8>),
 }
 
 /// The computer's battery (all of them, as one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u8,
-    /// On external power: charging, or full (or held back by a charge
-    /// limit) with the charger in.
+    /// On external power, charging or not (full, held back by a limit).
     pub charging: bool,
 }
 
 /// What the status line shows.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Status {
-    /// None: no network hardware (nothing to show).
+    /// None: not connected (nothing to show).
     pub network: Option<Network>,
     /// None: no battery (a desktop computer).
     pub battery: Option<Battery>,
@@ -44,10 +56,7 @@ pub struct Status {
 impl Status {
     pub fn read() -> Self {
         Self {
-            network: network(
-                Path::new(NET_DIR),
-                fs::read_to_string(WIRELESS).ok().as_deref(),
-            ),
+            network: last_network(),
             battery: battery(Path::new(POWER_DIR)),
         }
     }
@@ -63,51 +72,82 @@ fn number(path: &Path) -> Option<u64> {
     read(path).parse().ok()
 }
 
-/// The physical interfaces (with a device behind them, unlike `lo`,
-/// bridges, VPNs or containers' links), and whether one is up with a link:
-/// a cable first, else the Wi-Fi with its signal (`wireless`: the text of
-/// `/proc/net/wireless`).
-pub fn network(dir: &Path, wireless: Option<&str>) -> Option<Network> {
-    let mut any = false;
-    let mut wifi_up = None;
-    for entry in fs::read_dir(dir).ok()?.flatten() {
-        let iface = entry.path();
-        if !iface.join("device").exists() {
-            continue;
-        }
-        any = true;
-        // `unknown`: drivers that do not track it; then the carrier says
-        let up = match read(&iface.join("operstate")).as_str() {
-            "up" | "unknown" => read(&iface.join("carrier")) == "1",
-            _ => false,
-        };
-        if !up {
-            continue;
-        }
-        if !(iface.join("wireless").exists() || iface.join("phy80211").exists()) {
-            return Some(Network::Wired);
-        }
-        let name = entry.file_name();
-        let signal = wireless.and_then(|text| parse_wireless(text, &name.to_string_lossy()));
-        wifi_up = Some(Network::Wifi(signal));
-    }
-    wifi_up.or(any.then_some(Network::Offline))
+/// The network as last read, by a thread of its own: NetworkManager may take
+/// its time to answer.
+fn last_network() -> Option<Network> {
+    static LAST: Mutex<Option<Network>> = Mutex::new(None);
+    static READER: Once = Once::new();
+    READER.call_once(|| {
+        let (read, first) = mpsc::channel();
+        thread::spawn(move || {
+            let bus = Connection::system().ok();
+            loop {
+                let network = bus.as_ref().and_then(network_manager).or_else(|| {
+                    let routes = fs::read_to_string(ROUTES).unwrap_or_default();
+                    default_route(&routes, Path::new(NET_DIR))
+                });
+                *LAST.lock().unwrap_or_else(PoisonError::into_inner) = network;
+                let _ = read.send(());
+                thread::sleep(NETWORK_EVERY);
+            }
+        });
+        let _ = first.recv_timeout(FIRST_READING);
+    });
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `wlan0: 0000   54.  -56.  -256 ...`: the link quality, 0 to 1.
-fn parse_wireless(text: &str, iface: &str) -> Option<f32> {
-    let line = text.lines().find(|line| {
-        line.trim_start()
-            .strip_prefix(iface)
-            .is_some_and(|rest| rest.starts_with(':'))
-    })?;
-    let quality: f32 = line
-        .split_whitespace()
-        .nth(2)?
-        .trim_end_matches('.')
-        .parse()
+/// NetworkManager's primary connection, the one everything goes out by, when
+/// it is a cable or a Wi-Fi.
+fn network_manager(bus: &Connection) -> Option<Network> {
+    let kind: String = property(bus, NM_PATH, NM, "PrimaryConnectionType")?;
+    match kind.as_str() {
+        "802-3-ethernet" => Some(Network::Wired),
+        "802-11-wireless" => Some(Network::Wifi(signal(bus))),
+        _ => None,
+    }
+}
+
+/// The signal of the primary connection's access point.
+fn signal(bus: &Connection) -> Option<u8> {
+    let connection: OwnedObjectPath = property(bus, NM_PATH, NM, "PrimaryConnection")?;
+    let point: OwnedObjectPath = property(bus, &connection, NM_ACTIVE, "SpecificObject")?;
+    property(bus, &point, NM_ACCESS_POINT, "Strength")
+}
+
+fn property<T: TryFrom<OwnedValue>>(
+    bus: &Connection,
+    path: &str,
+    interface: &str,
+    name: &str,
+) -> Option<T> {
+    let properties = Some("org.freedesktop.DBus.Properties");
+    let reply = bus
+        .call_method(Some(NM), path, properties, "Get", &(interface, name))
         .ok()?;
-    Some((quality / MAX_QUALITY).clamp(0.0, 1.0))
+    let value: OwnedValue = reply.body().deserialize().ok()?;
+    value.try_into().ok()
+}
+
+/// Without NetworkManager, or with a network that is not its own: what the
+/// default route (in the text of `/proc/net/route`) goes out by.
+fn default_route(routes: &str, dir: &Path) -> Option<Network> {
+    let mut interfaces = routes
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next().zip(fields.next())
+        })
+        .filter(|&(_, destination)| destination == "00000000")
+        .map(|(name, _)| dir.join(name))
+        .peekable();
+    interfaces.peek()?;
+    // newer drivers have no `wireless`, only `phy80211`
+    let wifi = |path: &Path| path.join("wireless").exists() || path.join("phy80211").exists();
+    if interfaces.all(|path| wifi(&path)) {
+        Some(Network::Wifi(None))
+    } else {
+        Some(Network::Wired)
+    }
 }
 
 /// The computer's own batteries as one (a controller's, scope `Device`, is
@@ -122,9 +162,9 @@ pub fn battery(dir: &Path) -> Option<Battery> {
     entries.sort();
     let (mut now, mut full, mut amounts) = (0_u64, 0_u64, true);
     let (mut percents, mut count) = (0_u32, 0_u32);
-    let (mut charging, mut discharging, mut held, mut known) = (false, false, false, false);
+    let (mut charging, mut held) = (false, false);
     // whether a charger says if it is in, and whether one is
-    let (mut charger, mut mains) = (false, false);
+    let (mut charger, mut plugged) = (false, false);
     for supply in &entries {
         if read(&supply.join("scope")) == "Device" {
             continue;
@@ -134,7 +174,7 @@ pub fn battery(dir: &Path) -> Option<Battery> {
             // the charger (a laptop's AC, the Switch's USB-C)
             "Mains" | "USB" => {
                 charger = true;
-                mains |= read(&supply.join("online")) == "1";
+                plugged |= read(&supply.join("online")) == "1";
                 // some chargers (the Switch's bq24190) say it while their battery's gauge does not
                 charging |= read(&supply.join("status")) == "Charging";
                 continue;
@@ -156,9 +196,8 @@ pub fn battery(dir: &Path) -> Option<Battery> {
             _ => amounts = false,
         }
         match read(&supply.join("status")).as_str() {
-            "Charging" => (charging, known) = (true, true),
-            "Discharging" => (discharging, known) = (true, true),
-            "Full" | "Not charging" => (held, known) = (true, true),
+            "Charging" => charging = true,
+            "Full" | "Not charging" => held = true,
             _ => {}
         }
     }
@@ -172,8 +211,9 @@ pub fn battery(dir: &Path) -> Option<Battery> {
     };
     Some(Battery {
         percent: percent.min(100) as u8,
-        // a gauge that says nothing about the flow (status "Unknown"): the charger being in does
-        charging: charging || (held && !discharging && (mains || !charger)) || (!known && mains),
+        // the charger knows better than the battery, which in some ASUS says that it is
+        // discharging when it is full and plugged in
+        charging: charging || plugged || (held && !charger),
     })
 }
 
@@ -198,44 +238,30 @@ mod tests {
     }
 
     #[test]
-    fn wireless_quality() {
-        let text = "Inter-| sta-|   Quality        |   Discarded packets\n \
-                    face | tus | link level noise |  nwid  crypt   frag\n \
-                    wlp2s0: 0000   56.  -54.  -256        0      0      0\n";
-        assert_eq!(parse_wireless(text, "wlp2s0"), Some(0.8));
-        assert_eq!(parse_wireless(text, "wlp2"), None);
-        assert_eq!(parse_wireless(text, "wlan0"), None);
-    }
-
-    #[test]
-    fn cable_wins() {
+    fn the_default_route_tells_a_cable_from_wifi() {
         let dir = scratch("net");
-        let iface = |name: &str, state: &str, carrier: bool, wireless: bool| {
-            let path = dir.join(name);
-            fs::create_dir_all(path.join("device")).unwrap();
-            if wireless {
-                fs::create_dir_all(path.join("wireless")).unwrap();
-            }
-            fs::write(path.join("operstate"), format!("{state}\n")).unwrap();
-            fs::write(path.join("carrier"), if carrier { "1\n" } else { "0\n" }).unwrap();
+        fs::create_dir_all(dir.join("enp3s0")).unwrap();
+        fs::create_dir_all(dir.join("wlan0/wireless")).unwrap();
+        fs::create_dir_all(dir.join("wlp2s0/phy80211")).unwrap();
+        let of = |routes: &str| {
+            let head = "Iface\tDestination\tGateway\tFlags\n";
+            default_route(&format!("{head}{routes}"), &dir)
         };
-        fs::create_dir_all(dir.join("lo")).unwrap();
-        assert_eq!(network(&dir, None), None, "no hardware: nothing to show");
-        iface("wlan0", "up", true, true);
-        let wireless = "wlan0: 0000   35.  -60.  -256  0 0 0\n";
+        assert_eq!(of(""), None);
         assert_eq!(
-            network(&dir, Some(wireless)),
-            Some(Network::Wifi(Some(0.5)))
+            of("enp3s0\t0001A8C0\t00000000\t0001\n"),
+            None,
+            "only its own network"
         );
-        iface("enp3s0", "unknown", true, false);
+        for name in ["wlan0", "wlp2s0"] {
+            let route = format!("{name}\t00000000\t0101A8C0\t0003\n");
+            assert_eq!(of(&route), Some(Network::Wifi(None)), "{name}");
+        }
         assert_eq!(
-            network(&dir, None),
+            of("wlan0\t00000000\t0101A8C0\t0003\nenp3s0\t00000000\t0101A8C0\t0003\n"),
             Some(Network::Wired),
-            "unknown + carrier is up"
+            "a cable wins"
         );
-        iface("enp3s0", "down", false, false);
-        iface("wlan0", "dormant", true, true);
-        assert_eq!(network(&dir, None), Some(Network::Offline));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -395,6 +421,11 @@ mod tests {
         assert!(battery(&dir).unwrap().charging);
         supply(&dir, "AC", &[("type", "Mains"), ("online", "0")]);
         assert!(!battery(&dir).unwrap().charging, "the charger out");
+        // full and plugged in, and the battery says that it is discharging
+        supply(&dir, "BAT0", &[("status", "Discharging")]);
+        assert!(!battery(&dir).unwrap().charging);
+        supply(&dir, "AC", &[("online", "1")]);
+        assert!(battery(&dir).unwrap().charging);
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -14,7 +14,6 @@ pub enum NetIcon {
     WifiHigh,
     WifiLow,
     WifiZero,
-    WifiOff,
     Ethernet,
 }
 
@@ -30,11 +29,10 @@ impl NetIcon {
         match network {
             Network::Wired => Self::Ethernet,
             Network::Wifi(None) => Self::Wifi,
-            Network::Wifi(Some(signal)) if signal >= 0.66 => Self::Wifi,
-            Network::Wifi(Some(signal)) if signal >= 0.4 => Self::WifiHigh,
-            Network::Wifi(Some(signal)) if signal >= 0.15 => Self::WifiLow,
+            Network::Wifi(Some(signal)) if signal >= 66 => Self::Wifi,
+            Network::Wifi(Some(signal)) if signal >= 40 => Self::WifiHigh,
+            Network::Wifi(Some(signal)) if signal >= 15 => Self::WifiLow,
             Network::Wifi(Some(_)) => Self::WifiZero,
-            Network::Offline => Self::WifiOff,
         }
     }
 
@@ -44,7 +42,6 @@ impl NetIcon {
             Self::WifiHigh => icon!("signal-wifi-high-line"),
             Self::WifiLow => icon!("signal-wifi-low-line"),
             Self::WifiZero => icon!("signal-wifi-line"),
-            Self::WifiOff => icon!("signal-wifi-off-line"),
             Self::Ethernet => icon!("ethernet-port"),
         }
     }
@@ -67,7 +64,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_in_its_colour() {
-        for icon in [NetIcon::Wifi, NetIcon::WifiHigh, NetIcon::WifiLow, NetIcon::WifiZero, NetIcon::WifiOff, NetIcon::Ethernet] {
+        for icon in [NetIcon::Wifi, NetIcon::WifiHigh, NetIcon::WifiLow, NetIcon::WifiZero, NetIcon::Ethernet] {
             let pixmap = icon.render(48, [255, 0, 0]).unwrap();
             let drawn: Vec<_> = pixmap.pixels().iter().filter(|p| p.alpha() > 200).collect();
             assert!(!drawn.is_empty(), "{icon:?} is empty");
@@ -78,8 +75,7 @@ mod tests {
     #[test]
     fn picks_like_the_overlay() {
         assert_eq!(NetIcon::of(Network::Wired), NetIcon::Ethernet);
-        assert_eq!(NetIcon::of(Network::Wifi(Some(0.5))), NetIcon::WifiHigh);
-        assert_eq!(NetIcon::of(Network::Wifi(Some(0.05))), NetIcon::WifiZero);
-        assert_eq!(NetIcon::of(Network::Offline), NetIcon::WifiOff);
+        assert_eq!(NetIcon::of(Network::Wifi(Some(50))), NetIcon::WifiHigh);
+        assert_eq!(NetIcon::of(Network::Wifi(Some(5))), NetIcon::WifiZero);
     }
 }

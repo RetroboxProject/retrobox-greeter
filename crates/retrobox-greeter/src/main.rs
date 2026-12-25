@@ -107,7 +107,7 @@ fn main() -> ExitCode {
         if args.preview {
             // Fixed icons for design work on a machine without battery or Wi-Fi.
             info.status.battery = Some(Battery { percent: 87, charging: false });
-            info.status.network = Some(Network::Wifi(Some(0.5)));
+            info.status.network = Some(Network::Wifi(Some(50)));
         }
         renderer.settle(args.size);
         let swipe = args.swipe.and_then(|[x0, y0, x1, y1]| {

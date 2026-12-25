@@ -133,8 +133,9 @@ start it through `/etc/xdg/autostart/retrobox-power-manager.desktop`, which runs
 ## The screen
 
 At the top right, retrobox-overlay's status line, with its sizes, its bold text and its place: the network icon
-(Ethernet, Wi-Fi by signal, or none) and the battery with its percentage (its icon by quarters, red at 15 % or
-less, one of its own while charging). At the bottom, as high as the overlay's help and with its text, how to go on or the padlock.
+(Ethernet, Wi-Fi by signal, or none without a connection) and the battery with its percentage (its icon by
+steps, red at 20 % or less, green when it is full and plugged in, one of its own on the charger). They are read
+as Retrostation reads its own: from NetworkManager (else the default route) and sysfs. At the bottom, as high as the overlay's help and with its text, how to go on or the padlock.
 The big clock, at the top left, is the greeter's own.
 Sizes are the overlay's, in millimetres: `dpi` in the `[display]` section of its `overlay.ini`
 (`/etc/retrobox`, then `~/.config/retrobox` where it can be read) sizes both; only the clock follows the

@@ -1,5 +1,7 @@
-//! The battery's icon: one for each quarter of its level, red when low, and
-//! one with a bolt on the charger (assets/icons/battery-*.svg).
+//! The battery's icon, Retrostation's (its `BatteryIcons` and
+//! `BatteryIconComponent`): one for each step of the charge and one with a
+//! bolt on the charger (assets/icons/battery-*.svg), red when little is left
+//! and green when it is full and plugged in.
 //!
 //! The same file is in retrobox-overlay (`src/ui/battery.rs`):
 //! the overlay and the lock screen show the battery alike. Change both.
@@ -11,9 +13,13 @@ use tiny_skia::{Color, Pixmap, Transform};
 const GRID: f32 = 16.0;
 /// The icon's width, relative to the size of the network's icon next to it:
 /// wider, for both to look as large.
-const WIDTH: f32 = 1.2;
-/// The colour when low.
-pub const LOW: [u8; 3] = [0xff, 0x4d, 0x4d];
+const WIDTH: f32 = 1.25;
+/// The colour when little is left, and the darker one where the text is dark.
+pub const LOW: [u8; 3] = [0xff, 0x5a, 0x5a];
+const LOW_DARK: [u8; 3] = [0xc6, 0x28, 0x28];
+/// The colours when it is full and plugged in, likewise.
+const FULL: [u8; 3] = [0x5e, 0xdc, 0x7a];
+const FULL_DARK: [u8; 3] = [0x1e, 0x8e, 0x3e];
 
 macro_rules! icon {
     ($name:literal) => {
@@ -26,26 +32,32 @@ pub fn width(size: f32) -> f32 {
     (size * WIDTH).round()
 }
 
-/// The icon of the nearest quarter, or the charger's.
+/// The icon of a charge, or the charger's.
 const fn svg(percent: u8, charging: bool) -> &'static str {
     match percent {
         _ if charging => icon!("charging"),
-        0..=12 => icon!("empty"),
-        13..=37 => icon!("25"),
-        38..=62 => icon!("50"),
-        63..=87 => icon!("75"),
+        0..=10 => icon!("empty"),
+        11..=39 => icon!("25"),
+        40..=66 => icon!("50"),
+        67..=90 => icon!("75"),
         _ => icon!("full"),
     }
 }
 
-/// The icon `size` high, in `color`, or in red when `percent` is low and not
-/// `charging`.
-pub fn render(percent: u8, charging: bool, size: f32, color: Color) -> Option<Pixmap> {
-    let color = if percent <= 15 && !charging {
-        Color::from_rgba8(LOW[0], LOW[1], LOW[2], 0xff)
-    } else {
-        color
+/// The colour of a charge, where the text next to it is in `text`.
+fn tint(percent: u8, charging: bool, text: Color) -> Color {
+    let dark = text.red() + text.green() + text.blue() < 1.5;
+    let [r, g, b] = match (percent, charging) {
+        (0..=20, false) => [LOW, LOW_DARK][usize::from(dark)],
+        (100.., true) => [FULL, FULL_DARK][usize::from(dark)],
+        _ => return text,
     };
+    Color::from_rgba8(r, g, b, 0xff)
+}
+
+/// The icon `size` high, next to a text in `color`.
+pub fn render(percent: u8, charging: bool, size: f32, color: Color) -> Option<Pixmap> {
+    let color = tint(percent, charging, color);
     let rgb = color.to_color_u8();
     let fill = format!(
         "fill=\"#{:02x}{:02x}{:02x}\" fill-opacity=\"{:.3}\"",
@@ -70,40 +82,41 @@ mod tests {
 
     /// How many pixels of the icon's middle row are drawn.
     fn drawn(percent: u8, charging: bool) -> usize {
-        let icon = render(percent, charging, 50.0, Color::WHITE).unwrap();
-        assert_eq!((icon.width(), icon.height()), (60, 50));
+        let icon = render(percent, charging, 48.0, Color::WHITE).unwrap();
+        assert_eq!((icon.width(), icon.height()), (60, 48));
         (0..60)
-            .filter(|&x| icon.pixel(x, 25).unwrap().alpha() > 200)
+            .filter(|&x| icon.pixel(x, 24).unwrap().alpha() > 200)
             .count()
     }
 
     #[test]
-    fn the_level_goes_by_quarters() {
+    fn the_icon_goes_by_steps() {
         let levels = [0, 25, 50, 75, 100].map(|percent| drawn(percent, false));
         assert!(levels.is_sorted_by(|a, b| a < b), "{levels:?}");
-        for (percent, quarter) in [
-            (12, 0),
-            (13, 1),
-            (37, 1),
-            (38, 2),
-            (62, 2),
-            (63, 3),
-            (87, 3),
-            (88, 4),
-        ] {
-            assert_eq!(drawn(percent, false), levels[quarter], "{percent} %");
+        for (step, (from, to)) in [(0, 10), (11, 39), (40, 66), (67, 90), (91, 100)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(drawn(from, false), levels[step], "{from} %");
+            assert_eq!(drawn(to, false), levels[step], "{to} %");
         }
+        assert_eq!(drawn(10, true), drawn(90, true), "one icon on the charger");
     }
 
     #[test]
-    fn low_is_red_but_on_the_charger() {
-        let green = |percent, charging| {
-            let icon = render(percent, charging, 50.0, Color::WHITE).unwrap();
-            // the body's left side
-            icon.pixel(1, 25).unwrap().green()
+    fn red_when_low_and_green_when_full_on_the_charger() {
+        let of = |percent, charging, text| {
+            let color = tint(percent, charging, text).to_color_u8();
+            [color.red(), color.green(), color.blue()]
         };
-        assert!(green(15, false) < 120, "low is red");
-        assert!(green(16, false) > 200 && green(15, true) > 200);
-        assert_eq!(drawn(10, true), drawn(90, true), "one icon on the charger");
+        let (white, black) = ([0xff; 3], [0; 3]);
+        assert_eq!(of(20, false, Color::WHITE), LOW);
+        assert_eq!(of(20, false, Color::BLACK), LOW_DARK);
+        assert_eq!(of(21, false, Color::WHITE), white);
+        assert_eq!(of(20, true, Color::WHITE), white);
+        assert_eq!(of(100, true, Color::WHITE), FULL);
+        assert_eq!(of(100, true, Color::BLACK), FULL_DARK);
+        assert_eq!(of(99, true, Color::BLACK), black);
+        assert_eq!(of(100, false, Color::WHITE), white);
     }
 }

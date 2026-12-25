@@ -538,6 +538,7 @@ dependencies = [
  "nix",
  "resvg",
  "tiny-skia",
+ "zbus",
 ]
 
 [[package]]

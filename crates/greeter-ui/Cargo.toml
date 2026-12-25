@@ -18,3 +18,4 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"], optional = true }
 evdev = "0.12"
 nix = "0.23"
+zbus = "5"
