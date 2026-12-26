@@ -1,6 +1,6 @@
 name: build
 
-# Builds and tests retrobox-greeter (.deb and component tarball, amd64 and arm64).
+# Builds and tests retrobox-greeter (.deb, amd64 and arm64).
 #
 # * a push to main publishes the continuous pre-release (tag "continuous", made
 #   again on each push): version <last release>.<UTC time>, which installs over
@@ -110,15 +110,11 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Package
-        run: |
-          packaging/deb/build-deb.sh --version "${{ needs.meta.outputs.version }}" --arch "${{ matrix.arch }}"
-          packaging/build-tarball.sh --version "${{ needs.meta.outputs.version }}" --arch "${{ matrix.arch }}"
+        run: packaging/deb/build-deb.sh --version "${{ needs.meta.outputs.version }}" --arch "${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.arch }}
-          path: |
-            dist/*.deb
-            dist/*.tar.gz
+          path: dist/*.deb
           if-no-files-found: error
 
   smoke:
@@ -176,7 +172,7 @@ jobs:
           merge-multiple: true
           path: dist
 
-      # Both modes regenerate SHA256SUMS (bare names), which retrobox-update verifies.
+      # Both modes regenerate SHA256SUMS (bare names), which the apt repository verifies.
       - name: Publish the continuous pre-release
         if: inputs.version == ''
         env:

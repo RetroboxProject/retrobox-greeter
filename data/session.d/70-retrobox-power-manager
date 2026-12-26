@@ -3,18 +3,14 @@
 # Retrobox's console sessions (retrobox-console-settings' retrobox-session-steps, under labwc and
 # Openbox) and of desktop sessions (/etc/xdg/autostart): retrobox-power-manager, which turns the
 # screen off when idle and puts the lock screen (retrobox-greeter --session) up before a suspend
-# and when idle. The one next to this step (the component's tarball: ../bin), else the PATH's.
+# and when idle.
 #
 # It runs in the session itself (it needs its display and its D-Bus session bus), so it is started
 # from here and not as a system service. (The Openbox session does not read /etc/xdg/autostart,
 # which is for desktop sessions.) One at a time: a session started again does not add a second one.
 set -eu
 
-here="$(cd "$(dirname "$0")" && pwd -P)"
-manager="${here}/../bin/retrobox-power-manager"
-if [ ! -x "${manager}" ]; then
-    manager="$(command -v retrobox-power-manager 2> /dev/null)" || exit 0
-fi
+manager="$(command -v retrobox-power-manager 2> /dev/null)" || exit 0
 
 lock="${XDG_RUNTIME_DIR:-/tmp}/retrobox-power-manager.lock"
 logs="${XDG_STATE_HOME:-${HOME}/.local/state}/retrobox/logs"

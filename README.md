@@ -203,17 +203,12 @@ What both do:
 ## Packages and releases
 
 `packaging/deb/build-deb.sh --version X` builds `dist/retrobox-greeter_X_<arch>.deb` from
-`target/release/retrobox-greeter` (run `cargo build --release --locked` first), and
-`packaging/build-tarball.sh --version X` the component tarball `dist/retrobox-greeter-X-<arch>.tar.gz`.
+`target/release/retrobox-greeter` (run `cargo build --release --locked` first).
 
 It is a Retrobox **component** ([`component.ini`](component.ini), format in retrobox-core's
 `components/README.md`): it provides the `lock-screen` and `power-manager` capabilities and the
 session step above. The package installs the manifest and the step in
-`/usr/share/retrobox/components/greeter/`. The tarball is that folder with the two
-programs in `bin/`, for a checkout of retrobox-core (`bin/retrobox --install-component
-retrobox-greeter-X-<arch>.tar.gz`): the lock screen and the power manager then run from there. The
-LightDM greeter, its PAM file and logind's drop-in need root and a fixed place, so they only come
-with the package.
+`/usr/share/retrobox/components/greeter/`.
 
 The `build` workflow builds `amd64` and `arm64` natively in a Debian 12 container, installs each
 package in Debian 12, Debian 13 and Ubuntu 24.04 containers and renders a frame there, then publishes:
