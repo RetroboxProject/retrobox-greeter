@@ -32,14 +32,15 @@ pub fn width(size: f32) -> f32 {
     (size * WIDTH).round()
 }
 
-/// The icon of a charge, or the charger's.
+/// The icon of a charge, or the charger's. Each step ends halfway between what
+/// two icons draw: their bars fill 0, 20, 50, 70 and 100 %.
 const fn svg(percent: u8, charging: bool) -> &'static str {
     match percent {
         _ if charging => icon!("charging"),
         0..=10 => icon!("empty"),
-        11..=39 => icon!("25"),
-        40..=66 => icon!("50"),
-        67..=90 => icon!("75"),
+        11..=35 => icon!("25"),
+        36..=60 => icon!("50"),
+        61..=85 => icon!("75"),
         _ => icon!("full"),
     }
 }
@@ -93,7 +94,7 @@ mod tests {
     fn the_icon_goes_by_steps() {
         let levels = [0, 25, 50, 75, 100].map(|percent| drawn(percent, false));
         assert!(levels.is_sorted_by(|a, b| a < b), "{levels:?}");
-        for (step, (from, to)) in [(0, 10), (11, 39), (40, 66), (67, 90), (91, 100)]
+        for (step, (from, to)) in [(0, 10), (11, 35), (36, 60), (61, 85), (86, 100)]
             .into_iter()
             .enumerate()
         {
