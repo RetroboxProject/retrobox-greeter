@@ -39,14 +39,13 @@ strip --strip-unneeded            "$STAGE/usr/bin/retrobox-greeter"
 install -Dm755 "$PM_BIN"          "$STAGE/usr/bin/retrobox-power-manager"
 strip --strip-unneeded            "$STAGE/usr/bin/retrobox-power-manager"
 install -Dm644 data/xdg-autostart/retrobox-power-manager.desktop "$STAGE/etc/xdg/autostart/retrobox-power-manager.desktop"
-# the component: its manifest (for retrobox-core), its session step (for retrobox-system-settings'
-# sessions) and its repository (for retrobox-update)
+# the component: its manifest (for retrobox-core) and its session step (for retrobox-console-settings'
+# sessions)
 COMPONENT="$STAGE/usr/share/retrobox/components/greeter"
 install -d "$COMPONENT"
 sed -e "s/@VERSION@/${VERSION}/" -e "s/@ARCH@/${ARCH}/" component.ini > "$COMPONENT/component.ini"
 chmod 644 "$COMPONENT/component.ini"
 install -Dm755 data/session.d/70-retrobox-power-manager "$COMPONENT/session.d/70-retrobox-power-manager"
-install -Dm644 data/releases.d/60-retrobox-greeter.list "$STAGE/usr/share/retrobox/releases.d/60-retrobox-greeter.list"
 install -Dm644 data/systemd/retrobox-power-manager-logind.conf "$STAGE/etc/systemd/logind.conf.d/50-retrobox-power-manager.conf"
 install -Dm644 data/greeter.ini   "$STAGE/etc/retrobox/greeter.ini"
 # drop-ins of greeter.ini (name order, the last one wins), for choosing the account or the session by hand

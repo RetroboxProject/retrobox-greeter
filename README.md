@@ -27,8 +27,7 @@ protocol is tested against a fake daemon, not yet against a real LightDM.
   Wayland layer surface (`wayland.rs`) and the LightDM protocol (`lightdm.rs`).
 - `assets/icons`: the network and battery icons (the overlay's, see `assets/icons/NOTICE`).
 - `crates/retrobox-power-manager`: logind, idleness, the screen off, org.freedesktop.ScreenSaver.
-- `data/session.d`: the session step that starts the power manager; `data/releases.d`: the repository for
-  `retrobox-update`; `component.ini`: the component's manifest.
+- `data/session.d`: the session step that starts the power manager; `component.ini`: the component's manifest.
 
 ## Trying it (no LightDM, no Switch needed)
 
@@ -67,7 +66,7 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
   with a real shell, since the greeter runs as `lightdm` and names the account itself). If PAM still asks for
   a password the greeter cancels and exits with `PAM asked for a password`.
 - **Switching on:** installing the greeter alone does not change LightDM. Retrobox's session packages
-  (retrobox-system-settings' `retrobox-session-labwc` and `retrobox-session-openbox`, which depend on this
+  (retrobox-console-settings' `retrobox-session-labwc` and `retrobox-session-openbox`, which depend on this
   package) write `/etc/lightdm/lightdm.conf.d/60-retrobox-session.conf`: this greeter, its PAM service and
   LightDM's **autologin**, so the machine boots straight into the session, and the greeter is the lock screen and
   what comes after a session ends. On any other machine, copy
@@ -78,7 +77,7 @@ The protocol is spoken directly (no liblightdm, no glib): two pipe fds in `LIGHT
 ## The power manager (`retrobox-power-manager`)
 
 It runs in the user's session, under X11 or Wayland, with or without LightDM. Retrobox's console
-sessions (retrobox-system-settings' labwc and Openbox sessions, 0.2 or later) start it through the
+sessions (retrobox-console-settings' labwc and Openbox sessions, 0.2 or later) start it through the
 component's session step, `session.d/70-retrobox-power-manager` (installed in
 `/usr/share/retrobox/components/greeter/session.d/`; a step of the same name in
 `/etc/retrobox/session.d/` replaces it, a link to `/dev/null` there turns it off); desktop sessions
@@ -210,8 +209,7 @@ What both do:
 It is a Retrobox **component** ([`component.ini`](component.ini), format in retrobox-core's
 `components/README.md`): it provides the `lock-screen` and `power-manager` capabilities and the
 session step above. The package installs the manifest and the step in
-`/usr/share/retrobox/components/greeter/` and adds this repository to `retrobox-update`'s lists
-(`/usr/share/retrobox/releases.d/60-retrobox-greeter.list`). The tarball is that folder with the two
+`/usr/share/retrobox/components/greeter/`. The tarball is that folder with the two
 programs in `bin/`, for a checkout of retrobox-core (`bin/retrobox --install-component
 retrobox-greeter-X-<arch>.tar.gz`): the lock screen and the power manager then run from there. The
 LightDM greeter, its PAM file and logind's drop-in need root and a fixed place, so they only come
@@ -224,7 +222,7 @@ package in Debian 12, Debian 13 and Ubuntu 24.04 containers and renders a frame 
   on each push, so there is one and `/releases/latest` never offers it), with version
   `<last release>.<UTC timestamp>` (`0.0.0` if there is no release yet). It is above the last release
   and below the next one, so it installs over the release and over the previous build;
-  `retrobox-update --allow-prereleases` takes it.
+  Retrobox's [apt repository](https://github.com/RetroboxProject/apt) of the pre-releases takes it.
 - **Run by hand with a version** (Actions → build → Run workflow, e.g. `v0.2.2`; optionally marked as
   pre-release): a release of that tag with version `0.2.2`, which is made on the commit the run was
   started from.

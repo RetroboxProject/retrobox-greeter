@@ -1,6 +1,6 @@
 #!/bin/sh
 # The greeter component's session step ([session] steps of component.ini), run at every start of
-# Retrobox's console sessions (retrobox-system-settings' retrobox-session-steps, under labwc and
+# Retrobox's console sessions (retrobox-console-settings' retrobox-session-steps, under labwc and
 # Openbox) and of desktop sessions (/etc/xdg/autostart): retrobox-power-manager, which turns the
 # screen off when idle and puts the lock screen (retrobox-greeter --session) up before a suspend
 # and when idle. The one next to this step (the component's tarball: ../bin), else the PATH's.

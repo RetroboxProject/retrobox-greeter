@@ -6,7 +6,7 @@
 #
 # The last release is the highest tag vX.Y or vX.Y.Z (a missing patch is 0;
 # no tag at all: 0.0.0). The same rule is in the three Retrobox repositories
-# (core, overlay, system-settings): keep the copies equal.
+# (core, overlay, console-settings): keep the copies equal.
 #
 # That number is above the last release's (a package with one more component
 # is newer, in dpkg and in rpm) and below the next one's (0.7.9.2026... <

@@ -9,7 +9,7 @@
 # and retrobox-update, install.sh and the web installer verify the same way.
 # GH_TOKEN (contents: write), GITHUB_REPOSITORY and GITHUB_SHA come from the
 # workflow. The same file is in the three Retrobox repositories (core,
-# overlay, system-settings): keep the copies equal.
+# overlay, console-settings): keep the copies equal.
 #
 # The continuous release is always the tag "continuous": it is deleted and made
 # again on the new commit, so that there is one release (pre-release, so
