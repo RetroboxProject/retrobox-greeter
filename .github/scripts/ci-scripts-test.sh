@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests of continuous-version.sh and publish-release.sh (no GitHub: gh is a
-# stand-in that records its arguments). Same file in the three repositories.
+# stand-in that records its arguments). Same file in the repositories that have them.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="$(mktemp -d)"
@@ -48,21 +48,23 @@ GH
 chmod +x "${WORK}/bin/gh"
 export PATH="${WORK}/bin:${PATH}" GH_LOG="${WORK}/log" GITHUB_REPOSITORY=o/r GITHUB_SHA=0123456789abcdef
 printf 'a' > "${WORK}/dist/a.deb"
-printf 'b' > "${WORK}/dist/b.rpm"
+printf 'b' > "${WORK}/dist/b.whl"
 : > "${GH_LOG}"
 "${HERE}/publish-release.sh" continuous "${WORK}/dist" 0.7.9.1 > /dev/null || failed=1
 check "the sums name every file with a bare name" \
-    "$(awk '{print $2}' "${WORK}/dist/SHA256SUMS" | tr '\n' ' ')" "a.deb b.rpm "
+    "$(awk '{print $2}' "${WORK}/dist/SHA256SUMS" | LC_ALL=C sort | tr '\n' ' ')" "VERSION a.deb b.whl "
+check "the version is in a file" "$(cat "${WORK}/dist/VERSION")" 0.7.9.1
 check "the continuous release is deleted first" "$(sed -n 1p "${GH_LOG}")" \
     "release delete continuous --repo o/r --cleanup-tag --yes"
 check "and made again as a pre-release on the commit" \
     "$(sed -n 2p "${GH_LOG}" | grep -c -- '--target 0123456789abcdef --prerelease')" 1
 check "with every file, SHA256SUMS included" \
-    "$(tr ' ' '\n' < "${GH_LOG}" | grep -c "^${WORK}/dist/\(a.deb\|b.rpm\|SHA256SUMS\)\$")" 3
+    "$(tr ' ' '\n' < "${GH_LOG}" | grep -c "^${WORK}/dist/\(a.deb\|b.whl\|VERSION\|SHA256SUMS\)\$")" 4
 : > "${GH_LOG}"
 "${HERE}/publish-release.sh" tag v1.2.3 "${WORK}/dist" --prerelease > /dev/null || failed=1
 check "a new tag is created, as a pre-release when asked" \
     "$(grep -c '^release create v1.2.3 .*--prerelease' "${GH_LOG}")" 1
+check "with the version of the tag" "$(cat "${WORK}/dist/VERSION")" 1.2.3
 : > "${GH_LOG}"
 GH_VIEW_STATUS=0 "${HERE}/publish-release.sh" tag v1.2.3 "${WORK}/dist" > /dev/null || failed=1
 check "an existing tag gets its files replaced" "$(grep -c '^release upload v1.2.3 ' "${GH_LOG}")" 1

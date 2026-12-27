@@ -6,13 +6,9 @@ use fontdue::{Font as Face, FontSettings, Metrics};
 use std::{collections::HashMap, fs, path::Path, process::Command};
 use tiny_skia::Pixmap;
 
-/// Where retrobox-core puts Nunito, at fixed paths because the greeter runs as `lightdm`,
-/// before any session, and cannot know where core is installed: its packages (`/usr/share`) and
-/// `install.sh` (`/usr/local/share`). Static Regular only: fontdue does not read variable fonts.
-const NUNITO: &[&str] = &[
-    "/usr/share/retrobox/fonts/Nunito-Regular.ttf",
-    "/usr/local/share/retrobox/fonts/Nunito-Regular.ttf",
-];
+/// Where retrobox-core puts Nunito, at a fixed path because the greeter runs as `lightdm`,
+/// before any session, and cannot know where core is installed. Static Regular only: fontdue does not read variable fonts.
+const NUNITO: &[&str] = &["/usr/local/share/retrobox/fonts/Nunito-Regular.ttf"];
 /// When there is no Nunito (retrobox-core is not installed): Noto Sans. Debian and Ubuntu
 /// (fonts-noto-core), Fedora (google-noto-sans-fonts, or the variable font), Arch (noto-fonts).
 const NOTO: &[&str] = &[

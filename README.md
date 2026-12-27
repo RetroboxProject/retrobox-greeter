@@ -18,11 +18,11 @@ It is two programs:
 ## Install
 
 [retrobox-console-settings](https://github.com/RetroboxProject/retrobox-console-settings), which turns a computer into a
-console, brings it and sets it up. To use it in another computer, with
-[Retrobox's repository](https://github.com/RetroboxProject/apt) in apt:
+console, brings it and sets it up. To use it in another computer with Debian or Ubuntu, download its package from the
+[last release](https://github.com/RetroboxProject/retrobox-greeter/releases/latest):
 
 ```bash
-sudo apt install retrobox-greeter
+sudo apt install ./retrobox-greeter_*.deb
 ```
 
 In a desktop, this is enough for the lock screen. For it to be the login too, see

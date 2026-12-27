@@ -6,11 +6,11 @@ name: build
 #   again on each push): version <last release>.<UTC time>, which installs over
 #   the last release and over the previous build (.github/scripts);
 # * this workflow run by hand with a version (e.g. v0.2.2) publishes a release
-#   of that tag (plus SHA256SUMS);
+#   of that tag;
 # * run by hand with no version, and in pull requests, it only builds and tests.
 #
-# The scripts in .github/scripts are the same in retrobox-core and
-# retrobox-overlay: keep the copies equal.
+# The scripts in .github/scripts are the same in the repositories of Retrobox:
+# keep the copies equal.
 on:
   push:
     branches: [main]
@@ -172,7 +172,6 @@ jobs:
           merge-multiple: true
           path: dist
 
-      # Both modes regenerate SHA256SUMS (bare names), which the apt repository verifies.
       - name: Publish the continuous pre-release
         if: inputs.version == ''
         env:
